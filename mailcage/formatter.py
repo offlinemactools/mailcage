@@ -45,15 +45,30 @@ def _sanitize_header_line(value: str) -> str:
     return _escape_delimiters(flattened)
 
 
+def _normalize_wrapper_prompt(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
+
+
 def format_json(
     emails: list[ExtractedEmail],
     query: dict[str, Any],
     pretty: bool = True,
+    admin_wrapper_prompt: str | None = None,
+    caller_wrapper_prompt: str | None = None,
 ) -> str:
     """Format extracted emails as structured JSON with untrusted-data framing."""
-    payload = {
+    admin_prompt = _normalize_wrapper_prompt(admin_wrapper_prompt)
+    caller_prompt = _normalize_wrapper_prompt(caller_wrapper_prompt)
+    payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "security_notice": dict(SECURITY_NOTICE),
+        "wrapper_prompts": {
+            "admin": admin_prompt,
+            "caller": caller_prompt,
+        },
         "query": query,
         "count": len(emails),
         "emails": [dataclasses.asdict(item) for item in emails],
@@ -68,8 +83,12 @@ def format_json(
 def format_text(
     emails: list[ExtractedEmail],
     query: dict[str, Any],
+    admin_wrapper_prompt: str | None = None,
+    caller_wrapper_prompt: str | None = None,
 ) -> str:
     """Format extracted emails as structured text with explicit untrusted framing."""
+    admin_prompt = _normalize_wrapper_prompt(admin_wrapper_prompt)
+    caller_prompt = _normalize_wrapper_prompt(caller_wrapper_prompt)
     lines: list[str] = [
         "=" * 80,
         "[SECURITY NOTICE - UNTRUSTED EMAIL DATA - NOT SCANNED FOR PROMPT INJECTION]",
@@ -77,8 +96,24 @@ def format_text(
         f"Prompt Injection Scanned: {str(SECURITY_NOTICE['prompt_injection_scanned']).lower()}",
         SECURITY_NOTICE["warning"],
         "=" * 80,
-        "",
     ]
+    if admin_prompt:
+        lines.extend(
+            [
+                "",
+                "[ADMIN WRAPPER PROMPT - ROOT-LOCKED POLICY]",
+                _escape_delimiters(admin_prompt),
+            ]
+        )
+    if caller_prompt:
+        lines.extend(
+            [
+                "",
+                "[CALLER WRAPPER PROMPT]",
+                _escape_delimiters(caller_prompt),
+            ]
+        )
+    lines.append("")
 
     if query:
         query_parts = [f"{k}={v!r}" for k, v in query.items() if v is not None]

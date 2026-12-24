@@ -52,6 +52,10 @@ fi
 
 TARGET_UID="$(id -u "$TARGET_USER")"
 TARGET_HOME="$(dscl . -read "/Users/${TARGET_USER}" NFSHomeDirectory | awk '{print $2}')"
+if [ -z "$TARGET_HOME" ] || [ "$TARGET_HOME" = "/" ]; then
+  echo "Error: invalid home directory for user ${TARGET_USER}: ${TARGET_HOME:-<empty>}" >&2
+  exit 1
+fi
 
 BUNDLE_ID="com.offlinemactools.mailcage.helper"
 APP_DIR="/Applications/MailCageHelper.app"

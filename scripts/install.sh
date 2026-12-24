@@ -64,6 +64,10 @@ fi
 
 TARGET_UID="$(id -u "$TARGET_USER")"
 TARGET_HOME="$(dscl . -read "/Users/${TARGET_USER}" NFSHomeDirectory | awk '{print $2}')"
+if [ -z "$TARGET_HOME" ] || [ "$TARGET_HOME" = "/" ] || [ ! -d "$TARGET_HOME" ]; then
+  echo "Error: invalid home directory for user ${TARGET_USER}: ${TARGET_HOME:-<empty>}" >&2
+  exit 1
+fi
 
 REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="MailCageHelper"
@@ -103,9 +107,9 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>1.1.0</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>LSBackgroundOnly</key>
   <true/>
   <key>LSUIElement</key>
@@ -117,6 +121,7 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 EOF
 
 TMP_C="$(mktemp /tmp/mailcage-helper.XXXXXX.c)"
+trap 'rm -f "${TMP_C:-}"' EXIT
 cat > "$TMP_C" <<EOF
 #include <signal.h>
 #include <stdio.h>
@@ -189,7 +194,8 @@ if [ ! -f "$POLICY_FILE" ]; then
   "deny_from": [],
   "max_limit": 25,
   "max_scan_limit": 500,
-  "allow_all_mailboxes": false
+  "allow_all_mailboxes": false,
+  "wrapper_prompt": ""
 }
 EOF
   echo "   Created default-deny policy (allow_to is empty until you add rules)."

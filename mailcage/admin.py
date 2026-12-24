@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from mailcage import __version__
 from mailcage.policy import (
+    MAX_WRAPPER_PROMPT_CHARS,
     SYSTEM_POLICY_PATH,
     Policy,
     PolicyError,
@@ -116,6 +117,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("--allow-all-mailboxes", choices=("true", "false"), default=None)
     p_set.add_argument("--default-action", choices=("deny", "allow"), default=None)
 
+    p_sw = sub.add_parser(
+        "set-wrapper",
+        help="Set a root-locked custom wrapper prompt attached to every fetch response.",
+    )
+    p_sw.add_argument(
+        "text",
+        nargs="?",
+        default=None,
+        help="Inline wrapper prompt text (mutually exclusive with --file).",
+    )
+    p_sw.add_argument(
+        "--file",
+        dest="wrapper_file",
+        default=None,
+        help="Read the wrapper prompt text from a UTF-8 file.",
+    )
+
+    sub.add_parser(
+        "clear-wrapper",
+        help="Clear the root-locked custom wrapper prompt from policy.json.",
+    )
+
     return parser
 
 
@@ -157,6 +180,47 @@ def main(argv: Optional[list[str]] = None) -> int:
             if args.default_action is not None:
                 updates["default_action"] = args.default_action
             policy = dataclasses.replace(policy, **updates)
+            save_policy(policy, policy_path, dir_mode=0o755)
+            _enforce_root_ownership(policy_path)
+        elif args.cmd == "set-wrapper":
+            if args.text is not None and args.wrapper_file is not None:
+                raise PolicyError(
+                    "POLICY_INVALID",
+                    "Pass either inline wrapper text or --file, not both.",
+                )
+            if args.wrapper_file is not None:
+                try:
+                    raw_wrapper = Path(args.wrapper_file).read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise PolicyError(
+                        "POLICY_INVALID",
+                        f"Could not read wrapper file {args.wrapper_file!r}: {exc}",
+                    ) from exc
+            elif args.text is not None:
+                raw_wrapper = str(args.text)
+            else:
+                raise PolicyError(
+                    "POLICY_INVALID",
+                    "Provide wrapper prompt text or --file <path>.",
+                )
+            cleaned_wrapper = raw_wrapper.strip()
+            if not cleaned_wrapper:
+                raise PolicyError(
+                    "POLICY_INVALID",
+                    "Wrapper prompt must not be empty (use clear-wrapper to remove it).",
+                )
+            if len(cleaned_wrapper) > MAX_WRAPPER_PROMPT_CHARS:
+                raise PolicyError(
+                    "POLICY_INVALID",
+                    f"Wrapper prompt exceeds {MAX_WRAPPER_PROMPT_CHARS} characters.",
+                )
+            policy = load_policy(policy_path, require_root_owned=False)
+            policy = dataclasses.replace(policy, wrapper_prompt=cleaned_wrapper)
+            save_policy(policy, policy_path, dir_mode=0o755)
+            _enforce_root_ownership(policy_path)
+        elif args.cmd == "clear-wrapper":
+            policy = load_policy(policy_path, require_root_owned=False)
+            policy = dataclasses.replace(policy, wrapper_prompt="")
             save_policy(policy, policy_path, dir_mode=0o755)
             _enforce_root_ownership(policy_path)
         else:

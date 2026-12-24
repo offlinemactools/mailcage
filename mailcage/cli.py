@@ -15,6 +15,7 @@ from mailcage.bridge import (
     BridgeError,
 )
 from mailcage.policy import (
+    MAX_WRAPPER_PROMPT_CHARS,
     SYSTEM_POLICY_PATH,
     PolicyError,
     load_policy,
@@ -55,8 +56,38 @@ def _print_error(code: str, message: str, fmt: str = "json") -> int:
     return 1
 
 
+def _load_caller_wrapper(args: argparse.Namespace) -> Optional[str]:
+    text = getattr(args, "wrapper_prompt", None)
+    file_path = getattr(args, "wrapper_file", None)
+    if text is not None and file_path is not None:
+        raise ValueError("Pass either --wrapper-prompt or --wrapper-file, not both.")
+    if file_path is not None:
+        try:
+            raw = Path(file_path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"Could not read --wrapper-file {file_path!r}: {exc}") from exc
+    elif text is not None:
+        raw = str(text)
+    else:
+        return None
+
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("Custom wrapper prompt must not be empty.")
+    if len(cleaned) > MAX_WRAPPER_PROMPT_CHARS:
+        raise ValueError(
+            f"Custom wrapper prompt exceeds {MAX_WRAPPER_PROMPT_CHARS} characters."
+        )
+    return cleaned
+
+
 def _cmd_fetch(args: argparse.Namespace) -> int:
     fmt = args.format
+    try:
+        caller_wrapper = _load_caller_wrapper(args)
+    except ValueError as exc:
+        return _print_error("INVALID_REQUEST", str(exc), fmt=fmt)
+
     client = BridgeClient(socket_path=DEFAULT_SOCKET_PATH, timeout=args.timeout)
     params = {
         "to": args.to,
@@ -77,11 +108,27 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     emails = [_extracted_from_dict(item) for item in response.get("emails", [])]
     query_summary = dict(response.get("query") or {})
     query_summary["filtered_by_policy"] = int(response.get("filtered_by_policy", 0))
+    admin_wrapper = response.get("policy_wrapper_prompt")
 
     if fmt == "text":
-        print(formatter.format_text(emails, query=query_summary))
+        print(
+            formatter.format_text(
+                emails,
+                query=query_summary,
+                admin_wrapper_prompt=admin_wrapper,
+                caller_wrapper_prompt=caller_wrapper,
+            )
+        )
     else:
-        print(formatter.format_json(emails, query=query_summary, pretty=not args.compact))
+        print(
+            formatter.format_json(
+                emails,
+                query=query_summary,
+                pretty=not args.compact,
+                admin_wrapper_prompt=admin_wrapper,
+                caller_wrapper_prompt=caller_wrapper,
+            )
+        )
     return 0
 
 
@@ -384,6 +431,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--compact",
         action="store_true",
         help="Compact single-line JSON output (when --format json).",
+    )
+    p_fetch.add_argument(
+        "--wrapper-prompt",
+        default=None,
+        help="Optional caller wrapper prompt attached alongside the built-in untrusted-data notice and any root-locked policy wrapper.",
+    )
+    p_fetch.add_argument(
+        "--wrapper-file",
+        default=None,
+        help="Read the optional caller wrapper prompt from a UTF-8 text file.",
     )
     p_fetch.add_argument(
         "--timeout",

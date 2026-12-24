@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 SYSTEM_POLICY_PATH = Path("/Library/Application Support/MailCage/policy.json")
 DEFAULT_POLICY_PATH = SYSTEM_POLICY_PATH
+MAX_WRAPPER_PROMPT_CHARS = 8000
 
 _VALID_DEFAULT_ACTIONS = frozenset({"deny", "allow"})
 
@@ -38,6 +39,7 @@ class Policy:
     max_limit: int = 25
     max_scan_limit: int = 500
     allow_all_mailboxes: bool = False
+    wrapper_prompt: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -419,6 +421,22 @@ def _policy_from_dict(data: Any) -> Policy:
             "Policy field 'allow_all_mailboxes' must be a boolean.",
         )
 
+    wrapper_prompt_raw = data.get("wrapper_prompt", "")
+    if wrapper_prompt_raw is None:
+        wrapper_prompt = ""
+    elif not isinstance(wrapper_prompt_raw, str):
+        raise PolicyError(
+            "POLICY_INVALID",
+            "Policy field 'wrapper_prompt' must be a string.",
+        )
+    else:
+        wrapper_prompt = wrapper_prompt_raw.strip()
+        if len(wrapper_prompt) > MAX_WRAPPER_PROMPT_CHARS:
+            raise PolicyError(
+                "POLICY_INVALID",
+                f"Policy field 'wrapper_prompt' exceeds {MAX_WRAPPER_PROMPT_CHARS} characters.",
+            )
+
     return Policy(
         version=version,
         default_action=default_action,
@@ -429,6 +447,7 @@ def _policy_from_dict(data: Any) -> Policy:
         max_limit=_validate_positive_int(data, "max_limit", 25),
         max_scan_limit=_validate_positive_int(data, "max_scan_limit", 500),
         allow_all_mailboxes=allow_all_mailboxes,
+        wrapper_prompt=wrapper_prompt,
     )
 
 

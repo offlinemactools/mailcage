@@ -312,6 +312,7 @@ def _handle_request(
             "ok": True,
             "query": query_summary,
             "filtered_by_policy": filtered_by_policy,
+            "policy_wrapper_prompt": policy.wrapper_prompt or None,
             "emails": allowed_emails,
         }
 
