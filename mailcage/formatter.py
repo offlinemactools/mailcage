@@ -58,10 +58,21 @@ def format_json(
     pretty: bool = True,
     admin_wrapper_prompt: str | None = None,
     caller_wrapper_prompt: str | None = None,
+    redaction: dict[str, Any] | None = None,
 ) -> str:
     """Format extracted emails as structured JSON with untrusted-data framing."""
     admin_prompt = _normalize_wrapper_prompt(admin_wrapper_prompt)
     caller_prompt = _normalize_wrapper_prompt(caller_wrapper_prompt)
+    redaction_block: dict[str, Any] = (
+        dict(redaction)
+        if redaction is not None
+        else {
+            "mode": "off",
+            "applied": False,
+            "bypassed": False,
+            "counts": {},
+        }
+    )
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "security_notice": dict(SECURITY_NOTICE),
@@ -69,6 +80,7 @@ def format_json(
             "admin": admin_prompt,
             "caller": caller_prompt,
         },
+        "redaction": redaction_block,
         "query": query,
         "count": len(emails),
         "emails": [dataclasses.asdict(item) for item in emails],
@@ -85,6 +97,7 @@ def format_text(
     query: dict[str, Any],
     admin_wrapper_prompt: str | None = None,
     caller_wrapper_prompt: str | None = None,
+    redaction: dict[str, Any] | None = None,
 ) -> str:
     """Format extracted emails as structured text with explicit untrusted framing."""
     admin_prompt = _normalize_wrapper_prompt(admin_wrapper_prompt)
@@ -97,6 +110,15 @@ def format_text(
         SECURITY_NOTICE["warning"],
         "=" * 80,
     ]
+    if redaction and (redaction.get("bypassed") or redaction.get("redaction_bypassed")):
+        lines.extend(
+            [
+                "",
+                "[WARNING - PII REDACTION BYPASSED VIA --unredacted]",
+                "Raw unredacted email content was returned because policy allows --unredacted. "
+                "Handle all fields with extreme care.",
+            ]
+        )
     if admin_prompt:
         lines.extend(
             [
@@ -168,6 +190,23 @@ def format_text(
             f"length={ext.get('returned_length', 0)}/{ext.get('original_length', 0)} | "
             f"truncated={str(bool(ext.get('truncated'))).lower()}"
         )
+
+        if item.redaction and (
+            item.redaction.get("applied") or item.redaction.get("bypassed")
+        ):
+            r_counts = item.redaction.get("counts") or {}
+            counts_str = (
+                ", ".join(f"{k}={v}" for k, v in sorted(r_counts.items()))
+                if r_counts
+                else "none"
+            )
+            lines.append(
+                "PII-Redaction: "
+                f"mode={item.redaction.get('mode', 'off')} | "
+                f"applied={str(bool(item.redaction.get('applied'))).lower()} | "
+                f"bypassed={str(bool(item.redaction.get('bypassed'))).lower()} | "
+                f"counts={counts_str}"
+            )
 
         if item.attachments:
             att_summaries = [

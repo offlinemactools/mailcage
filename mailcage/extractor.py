@@ -146,6 +146,14 @@ class ExtractedEmail:
     email_content: str
     content_extraction: dict[str, Any]
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    redaction: dict[str, Any] = field(
+        default_factory=lambda: {
+            "mode": "off",
+            "applied": False,
+            "bypassed": False,
+            "counts": {},
+        }
+    )
 
 
 def strip_zero_width(text: str) -> tuple[str, int]:

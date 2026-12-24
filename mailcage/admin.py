@@ -15,12 +15,18 @@ from mailcage.policy import (
     MAX_WRAPPER_PROMPT_CHARS,
     SYSTEM_POLICY_PATH,
     USER_POLICY_PATH,
+    PiiRedactionPolicy,
     Policy,
     PolicyError,
     init_policy,
     load_policy,
     resolve_active_policy,
     save_policy,
+)
+from mailcage.redactor import (
+    VALID_PII_CATEGORIES,
+    VALID_PII_MODES,
+    default_categories_for_mode,
 )
 
 
@@ -152,6 +158,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Clear the policy wrapper prompt from policy.json.",
     )
 
+    p_pii = sub.add_parser(
+        "set-pii",
+        help="Configure policy-enforced local PII redaction (off, standard, or strict).",
+    )
+    p_pii.add_argument(
+        "mode",
+        choices=VALID_PII_MODES,
+        help="Redaction mode: off, standard (protects card/ssn/iban/secret/phone/email, keeps OTPs), or strict (also redacts OTPs).",
+    )
+    p_pii.add_argument(
+        "--categories",
+        nargs="+",
+        choices=VALID_PII_CATEGORIES,
+        default=None,
+        help="Optional explicit list of PII categories to redact.",
+    )
+    bypass_group = p_pii.add_mutually_exclusive_group()
+    bypass_group.add_argument(
+        "--allow-unredacted",
+        action="store_true",
+        help="Allow callers to pass --unredacted on mailcage fetch (discouraged).",
+    )
+    bypass_group.add_argument(
+        "--disallow-unredacted",
+        action="store_true",
+        help="Forbid --unredacted on mailcage fetch (recommended default).",
+    )
+
     return parser
 
 
@@ -268,6 +302,31 @@ def main(
         elif args.cmd == "clear-wrapper":
             policy = load_policy(policy_path, require_root_owned=False)
             policy = dataclasses.replace(policy, wrapper_prompt="")
+            save_policy(policy, policy_path, dir_mode=dir_mode)
+            _finalize_policy_permissions(policy_path, locked=locked)
+        elif args.cmd == "set-pii":
+            policy = load_policy(policy_path, require_root_owned=False)
+            new_mode = args.mode
+            if new_mode == "off":
+                new_cats: list[str] = []
+            elif args.categories is not None:
+                new_cats = list(dict.fromkeys(args.categories))
+            else:
+                new_cats = default_categories_for_mode(new_mode)
+
+            if args.allow_unredacted:
+                allow_flag = True
+            elif args.disallow_unredacted:
+                allow_flag = False
+            else:
+                allow_flag = policy.pii_redaction.allow_unredacted_flag
+
+            new_pii = PiiRedactionPolicy(
+                mode=new_mode,
+                categories=new_cats,
+                allow_unredacted_flag=allow_flag,
+            )
+            policy = dataclasses.replace(policy, pii_redaction=new_pii)
             save_policy(policy, policy_path, dir_mode=dir_mode)
             _finalize_policy_permissions(policy_path, locked=locked)
         else:

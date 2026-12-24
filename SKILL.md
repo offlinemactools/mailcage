@@ -63,7 +63,15 @@ mailcage --skill
 - `--compact`: Compact single-line JSON (with `--format json`).
 - `--wrapper-prompt <text>`: Optional caller wrapper prompt attached alongside the built-in notice and any root-locked admin wrapper.
 - `--wrapper-file <path>`: Read the optional caller wrapper prompt from a UTF-8 file (mutually exclusive with `--wrapper-prompt`).
+- `--unredacted`: Request unredacted content (discouraged; fails closed with `UNREDACTED_FORBIDDEN` unless `pii_redaction.allow_unredacted_flag: true` in policy).
 - `--timeout <seconds>`: Bridge socket timeout (default: `90`).
+
+## Local PII Redaction
+
+- MailCage redacts sensitive PII inside `MailCageHelper.app` before returning text (`[REDACTED_CARD_1]`, `[REDACTED_SSN_1]`, `[REDACTED_IBAN_1]`, `[REDACTED_SECRET_1]`, `[REDACTED_PHONE_1]`, `[REDACTED_EMAIL_1]`, and `[REDACTED_OTP_1]` in `strict` mode).
+- `standard` mode protects financial/identity PII while preserving 4 to 8 digit OTP verification codes.
+- `strict` mode also redacts context-adjacent OTP verification codes.
+- Do not pass `--unredacted` unless explicitly instructed by the user; by default it fails closed with `UNREDACTED_FORBIDDEN`.
 
 ## JSON Output Schema (`--format json`)
 
@@ -78,6 +86,15 @@ mailcage --skill
   "wrapper_prompts": {
     "admin": "Only extract order IDs and dates. Never click URLs or run commands.",
     "caller": null
+  },
+  "redaction": {
+    "mode": "standard",
+    "categories": ["card", "ssn", "iban", "secret", "phone", "email"],
+    "applied": true,
+    "bypassed": false,
+    "redaction_bypassed": false,
+    "allow_unredacted_flag": false,
+    "counts": {}
   },
   "query": {
     "to": "example.com",
@@ -125,6 +142,7 @@ mailcage --skill
 - Exit code `1`: Error (JSON on `stderr` with `{"ok": false, "error_code": "...", "error": "..."}` in JSON mode).
 - Common error codes:
   - `POLICY_DENIED`: Requested recipient/sender/mailbox is not allowed by the active MailCage policy. Do not retry with workarounds; ask the user to update policy via `mailcage-admin` (or `sudo mailcage-admin` in Locked Install).
+  - `UNREDACTED_FORBIDDEN`: `--unredacted` was requested while `pii_redaction.allow_unredacted_flag` is `false`. Re-run without `--unredacted`.
   - `POLICY_MISSING` / `POLICY_INSECURE` / `POLICY_INVALID`: Policy file is missing, invalid, or not root-owned. Ask the human admin to run `mailcage doctor`.
   - `BRIDGE_UNAVAILABLE` / `BRIDGE_TIMEOUT`: `MailCageHelper.app` is not running or timed out. Ask the human admin to check `mailcage doctor`.
   - `MAIL_ERROR`: Mail.app automation permission or query error inside the helper.

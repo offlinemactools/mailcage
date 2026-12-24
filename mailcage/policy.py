@@ -10,6 +10,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from mailcage.redactor import (
+    STANDARD_PII_CATEGORIES,
+    VALID_PII_CATEGORIES,
+    VALID_PII_MODES,
+    default_categories_for_mode,
+)
+
 SYSTEM_POLICY_PATH = Path("/Library/Application Support/MailCage/policy.json")
 USER_POLICY_PATH = Path.home() / ".config" / "mailcage" / "policy.json"
 DEFAULT_POLICY_PATH = SYSTEM_POLICY_PATH
@@ -42,6 +49,18 @@ class PolicyError(Exception):
 
 
 @dataclass
+class PiiRedactionPolicy:
+    """Policy-enforced local PII redaction configuration."""
+
+    mode: str = "off"
+    categories: list[str] = field(default_factory=list)
+    allow_unredacted_flag: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+@dataclass
 class Policy:
     """Default-deny recipient/sender access policy for MailCage."""
 
@@ -55,6 +74,7 @@ class Policy:
     max_scan_limit: int = 500
     allow_all_mailboxes: bool = False
     wrapper_prompt: str = ""
+    pii_redaction: PiiRedactionPolicy = field(default_factory=PiiRedactionPolicy)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -411,6 +431,78 @@ def _validate_positive_int(data: dict[str, Any], key: str, default: int) -> int:
     return value
 
 
+def _validate_pii_redaction(data: dict[str, Any]) -> PiiRedactionPolicy:
+    # Legacy policy.json files missing pii_redaction default gracefully to mode='off'
+    # so existing deployments experience zero breaking changes.
+    raw = data.get("pii_redaction")
+    if raw is None:
+        return PiiRedactionPolicy(mode="off", categories=[], allow_unredacted_flag=False)
+    if isinstance(raw, PiiRedactionPolicy):
+        raw = raw.to_dict()
+    if not isinstance(raw, dict):
+        raise PolicyError(
+            "POLICY_INVALID",
+            "Policy field 'pii_redaction' must be a JSON object.",
+        )
+
+    mode_raw = raw.get("mode", "off")
+    if not isinstance(mode_raw, str):
+        raise PolicyError(
+            "POLICY_INVALID",
+            "Policy field 'pii_redaction.mode' must be a string.",
+        )
+    mode = mode_raw.strip().lower()
+    if mode not in VALID_PII_MODES:
+        raise PolicyError(
+            "POLICY_INVALID",
+            f"Policy field 'pii_redaction.mode' must be one of {VALID_PII_MODES}, got {mode_raw!r}.",
+        )
+
+    allow_unredacted = raw.get("allow_unredacted_flag", False)
+    if not isinstance(allow_unredacted, bool):
+        raise PolicyError(
+            "POLICY_INVALID",
+            "Policy field 'pii_redaction.allow_unredacted_flag' must be a boolean.",
+        )
+
+    cats_raw = raw.get("categories")
+    if cats_raw is None:
+        categories = default_categories_for_mode(mode)
+    else:
+        if not isinstance(cats_raw, list):
+            raise PolicyError(
+                "POLICY_INVALID",
+                "Policy field 'pii_redaction.categories' must be a list of strings.",
+            )
+        categories = []
+        seen: set[str] = set()
+        for item in cats_raw:
+            if not isinstance(item, str):
+                raise PolicyError(
+                    "POLICY_INVALID",
+                    "Policy field 'pii_redaction.categories' entries must be strings.",
+                )
+            norm = item.strip().lower()
+            if norm not in VALID_PII_CATEGORIES:
+                raise PolicyError(
+                    "POLICY_INVALID",
+                    f"Unknown PII redaction category {item!r}. Valid: {VALID_PII_CATEGORIES}.",
+                )
+            if norm not in seen:
+                seen.add(norm)
+                categories.append(norm)
+        if mode != "off" and not categories:
+            categories = default_categories_for_mode(mode)
+        if mode == "off":
+            categories = []
+
+    return PiiRedactionPolicy(
+        mode=mode,
+        categories=categories,
+        allow_unredacted_flag=allow_unredacted,
+    )
+
+
 def _policy_from_dict(data: Any) -> Policy:
     if not isinstance(data, dict):
         raise PolicyError("POLICY_INVALID", "Policy file must contain a JSON object.")
@@ -463,6 +555,7 @@ def _policy_from_dict(data: Any) -> Policy:
         max_scan_limit=_validate_positive_int(data, "max_scan_limit", 500),
         allow_all_mailboxes=allow_all_mailboxes,
         wrapper_prompt=wrapper_prompt,
+        pii_redaction=_validate_pii_redaction(data),
     )
 
 
@@ -629,6 +722,12 @@ def init_policy(
         max_limit=25,
         max_scan_limit=500,
         allow_all_mailboxes=False,
+        wrapper_prompt="",
+        pii_redaction=PiiRedactionPolicy(
+            mode="standard",
+            categories=list(STANDARD_PII_CATEGORIES),
+            allow_unredacted_flag=False,
+        ),
     )
     save_policy(policy, policy_path)
     return policy

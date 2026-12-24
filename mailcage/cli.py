@@ -41,6 +41,10 @@ def _extracted_from_dict(data: dict[str, Any]) -> extractor.ExtractedEmail:
         email_content=str(data.get("email_content", "")),
         content_extraction=dict(data.get("content_extraction") or {}),
         attachments=list(data.get("attachments") or []),
+        redaction=dict(
+            data.get("redaction")
+            or {"mode": "off", "applied": False, "bypassed": False, "counts": {}}
+        ),
     )
 
 
@@ -100,6 +104,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         "scan_limit": args.scan_limit,
         "since_days": args.since_days,
         "max_chars": args.max_chars,
+        "unredacted": bool(getattr(args, "unredacted", False)),
     }
     try:
         response = client.fetch(params)
@@ -110,6 +115,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     query_summary = dict(response.get("query") or {})
     query_summary["filtered_by_policy"] = int(response.get("filtered_by_policy", 0))
     admin_wrapper = response.get("policy_wrapper_prompt")
+    redaction_summary = response.get("redaction")
 
     if fmt == "text":
         print(
@@ -118,6 +124,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
                 query=query_summary,
                 admin_wrapper_prompt=admin_wrapper,
                 caller_wrapper_prompt=caller_wrapper,
+                redaction=redaction_summary,
             )
         )
     else:
@@ -128,6 +135,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
                 pretty=not args.compact,
                 admin_wrapper_prompt=admin_wrapper,
                 caller_wrapper_prompt=caller_wrapper,
+                redaction=redaction_summary,
             )
         )
     return 0
@@ -341,10 +349,44 @@ def run_doctor(
                     "fix": None,
                 }
             )
+        pii_cfg = loaded_policy.pii_redaction
+        cats_label = ", ".join(pii_cfg.categories) if pii_cfg.categories else "none"
+        if pii_cfg.allow_unredacted_flag and pii_cfg.mode != "off":
+            checks.append(
+                {
+                    "name": "pii_redaction",
+                    "status": "warn",
+                    "detail": (
+                        f"mode={pii_cfg.mode}, categories=[{cats_label}], "
+                        "allow_unredacted_flag=true (callers can bypass PII redaction with --unredacted)."
+                    ),
+                    "fix": f"{admin_cmd} set-pii {pii_cfg.mode} --disallow-unredacted",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "name": "pii_redaction",
+                    "status": "pass",
+                    "detail": (
+                        f"mode={pii_cfg.mode}, categories=[{cats_label}], "
+                        f"allow_unredacted_flag={str(pii_cfg.allow_unredacted_flag).lower()}."
+                    ),
+                    "fix": None,
+                }
+            )
     else:
         checks.append(
             {
                 "name": "allowlist",
+                "status": "fail",
+                "detail": "Skipped because policy could not be loaded.",
+                "fix": "Resolve policy_integrity first.",
+            }
+        )
+        checks.append(
+            {
+                "name": "pii_redaction",
                 "status": "fail",
                 "detail": "Skipped because policy could not be loaded.",
                 "fix": "Resolve policy_integrity first.",
@@ -477,6 +519,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--wrapper-file",
         default=None,
         help="Read the optional caller wrapper prompt from a UTF-8 text file.",
+    )
+    p_fetch.add_argument(
+        "--unredacted",
+        action="store_true",
+        help=(
+            "Request unredacted email content (discouraged; fails closed with "
+            "UNREDACTED_FORBIDDEN unless pii_redaction.allow_unredacted_flag=true in policy)."
+        ),
     )
     p_fetch.add_argument(
         "--timeout",

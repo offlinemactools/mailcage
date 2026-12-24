@@ -30,9 +30,10 @@ MailCage ships two install modes so you can try it with zero `sudo` friction and
    - A locked system policy (`/Library/Application Support/MailCage/policy.json`) always takes precedence over any user-space config file; creating `~/.config/mailcage/policy.json` cannot shadow or downgrade a Locked Install.
    - Policy is checked twice: pre-query (rejects disallowed `--to` targets before touching Mail.app) and post-extraction per message (`deny_to` / `deny_from` always override `allow_to` / `allow_from`; BCC-only mail to a denied mailbox is blocked).
 
-3. **Tamper-resistant untrusted-data framing and custom wrapper prompts**
-   - Raw RFC 2822 MIME parsing and HTML-to-text conversion run inside `MailCageHelper.app` before any text crosses the socket.
+3. **Helper-side local PII redaction, untrusted-data framing, and custom wrapper prompts**
+   - Raw RFC 2822 MIME parsing, HTML-to-text conversion, and local PII redaction (`mailcage/redactor.py`) all run inside `MailCageHelper.app` before any text crosses the Unix socket.
    - `<script>`, `<style>`, `<head>`, `<noscript>`, `<svg>`, `<template>`, hidden HTML elements (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `mso-hide:all`, `hidden`), and invisible zero-width/bidi/tag Unicode characters are stripped.
+   - Fresh installs enable `pii_redaction.mode = "standard"` (Luhn-verified payment cards, US SSNs, Mod-97-verified IBANs, high-confidence API keys/Bearer tokens/PEM keys, conservative formatted phone numbers, and body emails) while preserving 4 to 8 digit OTP codes unless `mode = "strict"` is configured. Passing `--unredacted` on `mailcage fetch` fails closed with `UNREDACTED_FORBIDDEN` unless `allow_unredacted_flag: true` is explicitly set in `policy.json` (root-locked in Locked Install).
    - Every response is wrapped with `trust_level: "UNTRUSTED_EXTERNAL_DATA"` and `prompt_injection_scanned: false`, with case-insensitive delimiter escaping in text mode (`<untrusted_email>` / `<email_content>`).
    - Policy wrapper prompts (`mailcage-admin set-wrapper ...`, root-locked in Locked Install) are injected by the helper on every fetch. Optional caller-side `--wrapper-prompt` / `--wrapper-file` flags append caller context without ever suppressing or replacing either the built-in `UNTRUSTED_EXTERNAL_DATA` notice or the policy wrapper prompt.
 

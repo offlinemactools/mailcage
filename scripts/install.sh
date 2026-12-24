@@ -166,9 +166,9 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.2.0</string>
+  <string>1.3.0</string>
   <key>CFBundleVersion</key>
-  <string>3</string>
+  <string>4</string>
   <key>LSBackgroundOnly</key>
   <true/>
   <key>LSUIElement</key>
@@ -266,7 +266,19 @@ if [ ! -f "$POLICY_FILE" ]; then
   "max_limit": 25,
   "max_scan_limit": 500,
   "allow_all_mailboxes": false,
-  "wrapper_prompt": ""
+  "wrapper_prompt": "",
+  "pii_redaction": {
+    "mode": "standard",
+    "categories": [
+      "card",
+      "ssn",
+      "iban",
+      "secret",
+      "phone",
+      "email"
+    ],
+    "allow_unredacted_flag": false
+  }
 }
 EOF
   echo "   Created default-deny policy (allow_to is empty until you add rules)."

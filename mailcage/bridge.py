@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from mailcage import extractor
+from mailcage import extractor, redactor
 from mailcage.policy import (
     DEFAULT_POLICY_PATH,
     PolicyError,
@@ -211,6 +211,9 @@ def _handle_request(
             all_mailboxes_raw = req.get("all_mailboxes", False)
             if not isinstance(all_mailboxes_raw, bool):
                 raise ValueError("Field 'all_mailboxes' must be a boolean.")
+            unredacted_raw = req.get("unredacted", False)
+            if not isinstance(unredacted_raw, bool):
+                raise ValueError("Field 'unredacted' must be a boolean.")
             limit = _coerce_int(req.get("limit"), default=10, field_name="limit")
             scan_limit = _coerce_int(
                 req.get("scan_limit"), default=300, field_name="scan_limit"
@@ -226,6 +229,18 @@ def _handle_request(
                 "ok": False,
                 "error_code": "INVALID_REQUEST",
                 "error": str(exc),
+            }
+
+        pii_cfg = policy.pii_redaction
+        if unredacted_raw and pii_cfg.mode != "off" and not pii_cfg.allow_unredacted_flag:
+            return {
+                "ok": False,
+                "error_code": "UNREDACTED_FORBIDDEN",
+                "error": (
+                    "Unredacted fetches (--unredacted) are disabled by policy "
+                    "(pii_redaction.allow_unredacted_flag=false). "
+                    "An admin must explicitly enable it via mailcage-admin set-pii ... --allow-unredacted."
+                ),
             }
 
         try:
@@ -279,6 +294,9 @@ def _handle_request(
 
         allowed_emails: list[dict[str, Any]] = []
         filtered_by_policy = 0
+        aggregate_redaction_counts: dict[str, int] = {}
+        redaction_bypassed = bool(unredacted_raw and pii_cfg.mode != "off")
+        redaction_applied = bool(pii_cfg.mode != "off" and not unredacted_raw)
 
         for raw_msg in raw_messages:
             extracted = extractor.extract_email(raw_msg, max_chars=max_chars)
@@ -295,7 +313,17 @@ def _handle_request(
                 continue
 
             if len(allowed_emails) < effective_limit:
-                allowed_emails.append(dataclasses.asdict(extracted))
+                redacted_email = redactor.redact_extracted_email(
+                    extracted,
+                    mode=pii_cfg.mode,
+                    categories=pii_cfg.categories,
+                    bypassed=redaction_bypassed,
+                )
+                for cat, cnt in redacted_email.redaction.get("counts", {}).items():
+                    aggregate_redaction_counts[cat] = (
+                        aggregate_redaction_counts.get(cat, 0) + int(cnt)
+                    )
+                allowed_emails.append(dataclasses.asdict(redacted_email))
 
         query_summary = {
             "to": validated["to"],
@@ -307,12 +335,28 @@ def _handle_request(
             "scan_limit": effective_scan_limit,
             "since_days": since_days,
             "max_chars": max_chars,
+            "unredacted": unredacted_raw,
         }
+        redaction_summary: dict[str, Any] = {
+            "mode": pii_cfg.mode,
+            "categories": list(pii_cfg.categories),
+            "applied": redaction_applied,
+            "bypassed": redaction_bypassed,
+            "redaction_bypassed": redaction_bypassed,
+            "allow_unredacted_flag": bool(pii_cfg.allow_unredacted_flag),
+            "counts": aggregate_redaction_counts,
+        }
+        if redaction_bypassed:
+            redaction_summary["warning"] = (
+                "WARNING: PII redaction was bypassed via --unredacted. "
+                "Raw sensitive values may be present in email content."
+            )
         return {
             "ok": True,
             "query": query_summary,
             "filtered_by_policy": filtered_by_policy,
             "policy_wrapper_prompt": policy.wrapper_prompt or None,
+            "redaction": redaction_summary,
             "emails": allowed_emails,
         }
 
