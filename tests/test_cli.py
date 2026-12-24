@@ -63,17 +63,59 @@ class TestCliVersionAndSkill(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("usage: mailcage", err.getvalue())
 
-    def test_mailcage_admin_refuses_non_root_mutation(self) -> None:
+    def test_mailcage_admin_refuses_non_root_mutation_in_locked_mode(self) -> None:
         if os.geteuid() == 0:
             self.skipTest("Must run as non-root to verify ROOT_REQUIRED")
         err = io.StringIO()
         with redirect_stderr(err):
             with self.assertRaises(SystemExit) as ctx:
-                admin.main(["allow-to", "support@example.com"])
+                admin.main(["--locked", "allow-to", "support@example.com"])
         self.assertEqual(ctx.exception.code, 1)
         payload = json.loads(err.getvalue())
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error_code"], "ROOT_REQUIRED")
+
+    def test_mailcage_admin_user_mode_works_without_sudo_and_locked_takes_precedence(self) -> None:
+        from mailcage.policy import resolve_active_policy
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            sys_pol = tmp / "system" / "policy.json"
+            usr_pol = tmp / "user" / "policy.json"
+
+            # Neither exists -> resolves to user mode
+            p, req_root, mode = resolve_active_policy(sys_pol, usr_pol)
+            self.assertEqual((p, req_root, mode), (usr_pol, False, "user"))
+
+            # User mode mutation works without root
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = admin.main(
+                    ["allow-to", "support@example.com"],
+                    system_policy_path=sys_pol,
+                    user_policy_path=usr_pol,
+                )
+            self.assertEqual(rc, 0)
+            res = json.loads(out.getvalue())
+            self.assertEqual(res["mode"], "user")
+            self.assertEqual(res["policy"]["allow_to"], ["support@example.com"])
+
+            # Once system policy exists, locked mode ALWAYS takes precedence over user policy
+            init_policy(sys_pol, allow_to=["locked.example"])
+            p2, req_root2, mode2 = resolve_active_policy(sys_pol, usr_pol)
+            self.assertEqual((p2, req_root2, mode2), (sys_pol, True, "locked"))
+
+            if os.geteuid() != 0:
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        admin.main(
+                            ["allow-to", "evil.example"],
+                            system_policy_path=sys_pol,
+                            user_policy_path=usr_pol,
+                        )
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertEqual(json.loads(err.getvalue())["error_code"], "ROOT_REQUIRED")
 
 
 class TestDoctorDiagnostics(unittest.TestCase):
@@ -116,13 +158,14 @@ class TestDoctorDiagnostics(unittest.TestCase):
                     require_root_owned=False,
                 )
                 self.assertTrue(report["ok"])
+                self.assertEqual(report["mode"], "user")
                 self.assertEqual(report["status"], "warn")
                 by_name = {c["name"]: c for c in report["checks"]}
                 self.assertEqual(by_name["socket"]["status"], "pass")
                 self.assertEqual(by_name["helper_bridge"]["status"], "pass")
                 self.assertEqual(by_name["policy_integrity"]["status"], "pass")
                 self.assertEqual(by_name["allowlist"]["status"], "warn")
-                self.assertIn("sudo mailcage-admin allow-to", by_name["allowlist"]["fix"])
+                self.assertIn("mailcage-admin allow-to", by_name["allowlist"]["fix"])
             finally:
                 server.shutdown()
                 server.server_close()

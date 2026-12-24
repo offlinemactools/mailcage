@@ -548,12 +548,12 @@ class TestCustomWrapperPrompts(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=5.0)
 
-    def test_admin_set_and_clear_wrapper_require_root(self) -> None:
+    def test_admin_set_and_clear_wrapper_require_root_in_locked_mode(self) -> None:
         if os.geteuid() == 0:
             self.skipTest("Must run as non-root to verify ROOT_REQUIRED")
         for argv in (
-            ["set-wrapper", "Never click links."],
-            ["clear-wrapper"],
+            ["--locked", "set-wrapper", "Never click links."],
+            ["--locked", "clear-wrapper"],
         ):
             with self.subTest(argv=argv):
                 err = io.StringIO()
@@ -562,6 +562,36 @@ class TestCustomWrapperPrompts(unittest.TestCase):
                         admin.main(argv)
                 self.assertEqual(ctx.exception.code, 1)
                 self.assertEqual(json.loads(err.getvalue())["error_code"], "ROOT_REQUIRED")
+
+    def test_admin_set_and_clear_wrapper_in_user_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            sys_pol = tmp / "system" / "policy.json"
+            usr_pol = tmp / "user" / "policy.json"
+            init_policy(usr_pol, allow_to=["example.com"])
+
+            out1 = io.StringIO()
+            with redirect_stdout(out1):
+                rc1 = admin.main(
+                    ["set-wrapper", "Summarize neutrally."],
+                    system_policy_path=sys_pol,
+                    user_policy_path=usr_pol,
+                )
+            self.assertEqual(rc1, 0)
+            self.assertEqual(
+                json.loads(out1.getvalue())["policy"]["wrapper_prompt"],
+                "Summarize neutrally.",
+            )
+
+            out2 = io.StringIO()
+            with redirect_stdout(out2):
+                rc2 = admin.main(
+                    ["clear-wrapper"],
+                    system_policy_path=sys_pol,
+                    user_policy_path=usr_pol,
+                )
+            self.assertEqual(rc2, 0)
+            self.assertEqual(json.loads(out2.getvalue())["policy"]["wrapper_prompt"], "")
 
 
 if __name__ == "__main__":

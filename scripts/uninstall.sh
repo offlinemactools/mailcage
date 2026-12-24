@@ -5,17 +5,19 @@ PURGE_POLICY=0
 
 usage() {
   cat <<'EOF'
-Usage: sudo ./scripts/uninstall.sh [--purge-policy]
+Usage:
+  Uninstall Quick Install (no sudo):
+    ./scripts/uninstall.sh [--purge-policy]
 
-Removes MailCageHelper.app, its LaunchAgent, /usr/local/bin/mailcage,
-/usr/local/bin/mailcage-admin, and the local socket directory.
+  Uninstall Locked Install (root-locked):
+    sudo ./scripts/uninstall.sh [--purge-policy]
 
-By default, /Library/Application Support/MailCage/policy.json is preserved so
-re-installing keeps your allowlist/denylist rules.
+Removes MailCageHelper.app, its LaunchAgent, installed mailcage CLIs, and the
+local socket directory. Preserves policy.json by default unless --purge-policy
+is passed.
 
 Options:
-  --purge-policy   Also delete /Library/Application Support/MailCage/policy.json
-                   and its parent directory.
+  --purge-policy   Also delete policy.json and its parent directory.
   -h, --help       Show this help message and exit.
 EOF
 }
@@ -38,49 +40,93 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ "$(id -u)" -ne 0 ]; then
-  echo "Run this uninstaller with sudo:" >&2
-  echo "  sudo $0" >&2
-  exit 1
-fi
-
-TARGET_USER="${SUDO_USER:-}"
-if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = "root" ]; then
-  echo "Could not determine logged-in user (SUDO_USER is empty). Run via: sudo $0" >&2
-  exit 1
-fi
-
-TARGET_UID="$(id -u "$TARGET_USER")"
-TARGET_HOME="$(dscl . -read "/Users/${TARGET_USER}" NFSHomeDirectory | awk '{print $2}')"
-if [ -z "$TARGET_HOME" ] || [ "$TARGET_HOME" = "/" ]; then
-  echo "Error: invalid home directory for user ${TARGET_USER}: ${TARGET_HOME:-<empty>}" >&2
-  exit 1
-fi
-
 BUNDLE_ID="com.offlinemactools.mailcage.helper"
-APP_DIR="/Applications/MailCageHelper.app"
-PLIST_PATH="/Library/LaunchAgents/${BUNDLE_ID}.plist"
-POLICY_DIR="/Library/Application Support/MailCage"
-POLICY_FILE="${POLICY_DIR}/policy.json"
-LOG_DIR="${TARGET_HOME}/.local/state/mailcage"
+APP_NAME="MailCageHelper"
 
-echo "1. Stopping LaunchAgent ${BUNDLE_ID}..."
-launchctl bootout "gui/${TARGET_UID}/${BUNDLE_ID}" 2>/dev/null || true
+HAS_LOCKED=0
+if [ -d "/Applications/${APP_NAME}.app" ] \
+  || [ -f "/Library/LaunchAgents/${BUNDLE_ID}.plist" ] \
+  || [ -f "/usr/local/bin/mailcage" ] \
+  || [ -f "/usr/local/bin/mailcage-admin" ] \
+  || [ -d "/Library/Application Support/MailCage" ]; then
+  HAS_LOCKED=1
+fi
 
-echo "2. Removing LaunchAgent plist, helper app, and installed CLIs..."
-rm -f "$PLIST_PATH"
-rm -rf "$APP_DIR"
-rm -f /usr/local/bin/mailcage /usr/local/bin/mailcage-admin
-rm -rf "$LOG_DIR"
+if [ "$(id -u)" -ne 0 ]; then
+  if [ "$HAS_LOCKED" -eq 1 ]; then
+    echo "Detected root-locked MailCage files; run uninstall with sudo:" >&2
+    echo "  sudo $0$( [ "$PURGE_POLICY" -eq 1 ] && echo ' --purge-policy' )" >&2
+    exit 1
+  fi
 
-if [ "$PURGE_POLICY" -eq 1 ]; then
-  echo "3. Purging policy directory ${POLICY_DIR}..."
-  rm -rf "$POLICY_DIR"
-else
-  if [ -f "$POLICY_FILE" ]; then
-    echo "3. Preserved policy at ${POLICY_FILE} (pass --purge-policy to remove it)."
+  TARGET_UID="$(id -u)"
+  TARGET_HOME="$HOME"
+  if [ -z "$TARGET_HOME" ] || [ "$TARGET_HOME" = "/" ]; then
+    echo "Error: invalid HOME directory: ${TARGET_HOME:-<empty>}" >&2
+    exit 1
+  fi
+
+  echo "1. Stopping user LaunchAgent ${BUNDLE_ID}..."
+  launchctl bootout "gui/${TARGET_UID}/${BUNDLE_ID}" 2>/dev/null || true
+
+  echo "2. Removing user LaunchAgent plist, helper app, CLIs, and socket..."
+  rm -f "${TARGET_HOME}/Library/LaunchAgents/${BUNDLE_ID}.plist"
+  rm -rf "${TARGET_HOME}/Applications/${APP_NAME}.app"
+  rm -f "${TARGET_HOME}/.local/bin/mailcage" "${TARGET_HOME}/.local/bin/mailcage-admin"
+  rm -rf "${TARGET_HOME}/.local/state/mailcage"
+
+  USER_POLICY_DIR="${TARGET_HOME}/.config/mailcage"
+  USER_POLICY_FILE="${USER_POLICY_DIR}/policy.json"
+  if [ "$PURGE_POLICY" -eq 1 ]; then
+    echo "3. Purging user policy directory ${USER_POLICY_DIR}..."
+    rm -rf "$USER_POLICY_DIR"
+  elif [ -f "$USER_POLICY_FILE" ]; then
+    echo "3. Preserved policy at ${USER_POLICY_FILE} (pass --purge-policy to remove it)."
   else
-    echo "3. No policy file found at ${POLICY_FILE}."
+    echo "3. No user policy file found."
+  fi
+else
+  TARGET_USER="${SUDO_USER:-}"
+  if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = "root" ]; then
+    echo "Could not determine logged-in user (SUDO_USER is empty). Run via: sudo $0" >&2
+    exit 1
+  fi
+
+  TARGET_UID="$(id -u "$TARGET_USER")"
+  TARGET_HOME="$(dscl . -read "/Users/${TARGET_USER}" NFSHomeDirectory | awk '{print $2}')"
+  if [ -z "$TARGET_HOME" ] || [ "$TARGET_HOME" = "/" ]; then
+    echo "Error: invalid home directory for user ${TARGET_USER}: ${TARGET_HOME:-<empty>}" >&2
+    exit 1
+  fi
+
+  echo "1. Stopping LaunchAgent ${BUNDLE_ID}..."
+  launchctl bootout "gui/${TARGET_UID}/${BUNDLE_ID}" 2>/dev/null || true
+
+  echo "2. Removing locked and user-space helper apps, plists, CLIs, and socket..."
+  rm -f "/Library/LaunchAgents/${BUNDLE_ID}.plist"
+  rm -rf "/Applications/${APP_NAME}.app"
+  rm -f /usr/local/bin/mailcage /usr/local/bin/mailcage-admin
+  rm -f "${TARGET_HOME}/Library/LaunchAgents/${BUNDLE_ID}.plist"
+  rm -rf "${TARGET_HOME}/Applications/${APP_NAME}.app"
+  rm -f "${TARGET_HOME}/.local/bin/mailcage" "${TARGET_HOME}/.local/bin/mailcage-admin"
+  rm -rf "${TARGET_HOME}/.local/state/mailcage"
+
+  POLICY_DIR="/Library/Application Support/MailCage"
+  POLICY_FILE="${POLICY_DIR}/policy.json"
+  USER_POLICY_DIR="${TARGET_HOME}/.config/mailcage"
+  USER_POLICY_FILE="${USER_POLICY_DIR}/policy.json"
+
+  if [ "$PURGE_POLICY" -eq 1 ]; then
+    echo "3. Purging policy directories..."
+    rm -rf "$POLICY_DIR" "$USER_POLICY_DIR"
+  else
+    if [ -f "$POLICY_FILE" ]; then
+      echo "3. Preserved policy at ${POLICY_FILE} (pass --purge-policy to remove it)."
+    elif [ -f "$USER_POLICY_FILE" ]; then
+      echo "3. Preserved policy at ${USER_POLICY_FILE} (pass --purge-policy to remove it)."
+    else
+      echo "3. No policy file found."
+    fi
   fi
 fi
 

@@ -6,12 +6,25 @@ MailCage is a zero-dependency (Python 3.9+ stdlib), read-only macOS `Mail.app` C
 
 ## Why MailCage
 
-- **Process-level isolation:** Only a standalone, root-owned helper (`/Applications/MailCageHelper.app`) receives macOS Automation (`AppleEvents`) permission for `Mail.app` (no Full Disk Access required, no direct `~/Library/Mail` database reads). Agents talk to it over a read-only `0600` Unix socket (`~/.local/state/mailcage/bridge.sock`).
-- **Root-locked default-deny policy:** `/Library/Application Support/MailCage/policy.json` is owned by `root:wheel` (`0644` inside a `0755` root-owned directory). `MailCageHelper.app` verifies root ownership on every request and fails closed (`POLICY_INSECURE`) if modified or symlinked. The `mailcage` CLI is strictly read-only.
+- **Process-level isolation:** Only a standalone helper (`MailCageHelper.app`) receives macOS Automation (`AppleEvents`) permission for `Mail.app` (no Full Disk Access required, no direct `~/Library/Mail` database reads). Agents talk to it over a read-only `0600` Unix socket (`~/.local/state/mailcage/bridge.sock`).
+- **Two install modes (no `sudo` to try, optional root-lock for autonomous agents):**
+  - **Quick Install (No `sudo`, default):** 60-second setup in user directories (`~/Applications/MailCageHelper.app`, `~/.config/mailcage/policy.json`, `~/.local/bin/mailcage`).
+  - **Locked Install (Tamper-Proof, `sudo ./scripts/install.sh --lock`):** Locks the helper app, LaunchAgent, CLIs, and `/Library/Application Support/MailCage/policy.json` to `root:wheel` so autonomous/auto-approve agents cannot edit your allowlist, wrapper prompt, or helper code.
 - **Zero outbound network traffic:** No OAuth tokens, no IMAP credentials, no cloud relays, and no telemetry (verified automatically by an AST test in `tests/test_security_audit.py`).
 - **Clean MIME and HTML extraction:** Parses raw RFC 2822 MIME (`multipart/alternative`, `base64`, `quoted-printable`, nested HTML templates, links, lists, attachment metadata) directly from `Mail.app` `source` (avoiding WebKit `content()` hangs), while stripping `<script>`, `<style>`, hidden HTML (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `mso-hide:all`), and zero-width Unicode obfuscation characters.
-- **Untrusted-data framing and custom wrapper prompts:** Every JSON and text response declares `trust_level: "UNTRUSTED_EXTERNAL_DATA"` and `prompt_injection_scanned: false`, with delimiter escaping for `<email_content>` / `<untrusted_email>` tags. Supports both root-locked admin wrapper prompts (`sudo mailcage-admin set-wrapper ...`) and optional caller-side `--wrapper-prompt` / `--wrapper-file` context without ever suppressing built-in or admin safety notices.
+- **Untrusted-data framing and custom wrapper prompts:** Every JSON and text response declares `trust_level: "UNTRUSTED_EXTERNAL_DATA"` and `prompt_injection_scanned: false`, with delimiter escaping for `<email_content>` / `<untrusted_email>` tags. Supports both policy-level wrapper prompts (`mailcage-admin set-wrapper ...`) and optional per-call `--wrapper-prompt` / `--wrapper-file` context without ever suppressing built-in or policy safety notices.
 - **One-step agent discovery:** Ships with `mailcage --skill` and a root [SKILL.md](SKILL.md) so AI agents learn the exact commands, JSON schema, exit codes, and prompt-injection rules immediately.
+
+---
+
+## Choose Your Install Mode
+
+| Mode | Command | Best For | Policy Path | Tamper-Resistant Against Shell Agents |
+| --- | --- | --- | --- | --- |
+| **Quick Install (No `sudo`)** | `./scripts/install.sh` | Fast local evaluation, human-in-the-loop coding | `~/.config/mailcage/policy.json` | Isolates `Mail.app` Automation + read-only CLI (policy is user-owned) |
+| **Locked Install (Tamper-Proof)** | `sudo ./scripts/install.sh --lock` | Autonomous / auto-approve agents | `/Library/Application Support/MailCage/policy.json` | Yes (`root:wheel` across helper app, plist, CLIs, and policy; verified every request) |
+
+You can start with **Quick Install** and upgrade to **Locked Install** anytime; `sudo ./scripts/install.sh --lock` automatically migrates your existing rules from `~/.config/mailcage/policy.json`.
 
 ---
 
@@ -35,21 +48,29 @@ If missing, install Apple Command Line Tools first:
 xcode-select --install
 ```
 
-### Step 2: Clone and Install (One-Time `sudo`)
+### Step 2: Clone and Install
+
+**Option A: Quick Install (No `sudo`, default)**
 
 ```bash
 git clone https://github.com/offlinemactools/mailcage.git
 cd mailcage
-sudo ./scripts/install.sh
+./scripts/install.sh
 ```
 
-Why `sudo` is required: `install.sh` locks the helper app, policy file, LaunchAgent, and CLIs to `root:wheel` so unprivileged agents running as your user cannot tamper with them:
+Installs into your user directories (`~/Applications/MailCageHelper.app`, `~/.config/mailcage/policy.json`, `~/Library/LaunchAgents/com.offlinemactools.mailcage.helper.plist`, `~/.local/bin/mailcage`, `~/.local/bin/mailcage-admin`). Ensure `~/.local/bin` is on your `PATH`.
 
-- `/Applications/MailCageHelper.app` (contains a frozen copy of `mailcage/` so workspace edits cannot alter the running helper)
-- `/Library/Application Support/MailCage/policy.json` (starts fail-closed with `allow_to: []`; preserves existing rules on reinstall)
-- `/Library/LaunchAgents/com.offlinemactools.mailcage.helper.plist`
-- `/usr/local/bin/mailcage` (read-only agent CLI)
-- `/usr/local/bin/mailcage-admin` (root-only policy manager)
+**Option B: Locked Install (Tamper-Proof, `sudo`)**
+
+```bash
+git clone https://github.com/offlinemactools/mailcage.git
+cd mailcage
+sudo ./scripts/install.sh --lock
+```
+
+Locks every component to `root:wheel` (`/Applications/MailCageHelper.app`, `/Library/Application Support/MailCage/policy.json`, `/Library/LaunchAgents/com.offlinemactools.mailcage.helper.plist`, `/usr/local/bin/mailcage`, `/usr/local/bin/mailcage-admin`) so unprivileged agents running as your user cannot tamper with the helper or allowlist.
+
+Both modes start fail-closed with `"allow_to": []` (preserving existing rules on reinstall).
 
 ### Step 3: Approve the One-Time macOS Automation Prompt
 
@@ -72,18 +93,18 @@ If you accidentally dismissed or denied the prompt:
 
 ### Step 4: Allowlist Only the Addresses or Domains Agents Should Read
 
-MailCage starts in fail-closed default-deny mode (`allow_to: []`), so zero emails are readable until you add explicit rules with `sudo mailcage-admin`:
+MailCage starts in fail-closed default-deny mode (`allow_to: []`), so zero emails are readable until you add explicit rules with `mailcage-admin` (prefix with `sudo` in Locked Install):
 
 ```bash
-# Allowlist an exact address or an entire domain
+# Quick Install (no sudo):
+mailcage-admin allow-to support@example.com example.com
+mailcage-admin deny-to private@example.com
+mailcage-admin deny-from spam.example
+mailcage-admin set --max-limit 15 --max-scan-limit 300 --allow-all-mailboxes false
+
+# Locked Install (requires sudo):
 sudo mailcage-admin allow-to support@example.com example.com
-
-# Optional: block specific addresses even inside an allowlisted domain (deny always wins)
 sudo mailcage-admin deny-to private@example.com
-
-# Optional: filter senders or tighten caps
-sudo mailcage-admin deny-from spam.example
-sudo mailcage-admin set --max-limit 15 --max-scan-limit 300 --allow-all-mailboxes false
 ```
 
 Rule matching supports exact addresses (`support@example.com`), exact domains (`example.com`), and subdomain wildcards (`*.example.com`). Suffix spoofing (such as `evil-example.com`) is rejected. If your domain forwards mail into a personal mailbox via email routing, you can safely keep your personal address in `deny_to` without breaking forwarded domain mail.
@@ -93,20 +114,20 @@ Rule matching supports exact addresses (`support@example.com`), exact domains (`
 Before adding any `allow_to` rules, `mailcage doctor` reports a clean warning so you know the cage is locked shut:
 
 ```text
-MailCage Doctor (v1.1.0) - status: WARN
+MailCage Doctor (v1.2.0) - mode: USER - status: WARN
   [PASS] socket: Socket present at /Users/you/.local/state/mailcage/bridge.sock (mode 0o600).
-  [PASS] helper_bridge: MailCageHelper bridge reachable (pid=12345).
-  [PASS] policy_integrity: Policy valid at /Library/Application Support/MailCage/policy.json (root-owned, mode non-writable).
+  [PASS] helper_bridge: MailCageHelper bridge reachable (pid=12345, mode=user).
+  [PASS] policy_integrity: Policy valid at /Users/you/.config/mailcage/policy.json (user-owned (Quick Install)).
   [WARN] allowlist: allow_to is empty (default-deny active): all fetch queries will be rejected until at least one address or domain is allowlisted.
-         Fix: sudo mailcage-admin allow-to support@example.com
+         Fix: mailcage-admin allow-to support@example.com
 ```
 
-Once you allowlist at least one address or domain, `mailcage doctor` turns green:
+Once you allowlist at least one address or domain, `mailcage doctor` turns green (and shows `mode: LOCKED` if installed with `--lock`):
 
 ```text
-MailCage Doctor (v1.1.0) - status: OK
+MailCage Doctor (v1.2.0) - mode: LOCKED - status: OK
   [PASS] socket: Socket present at /Users/you/.local/state/mailcage/bridge.sock (mode 0o600).
-  [PASS] helper_bridge: MailCageHelper bridge reachable (pid=12345).
+  [PASS] helper_bridge: MailCageHelper bridge reachable (pid=12345, mode=locked).
   [PASS] policy_integrity: Policy valid at /Library/Application Support/MailCage/policy.json (root-owned, mode non-writable).
   [PASS] allowlist: default_action=deny, allow_to=2 rule(s), deny_to=1 rule(s), max_limit=15.
   Tip: Run 'mailcage mailboxes' to confirm MailCageHelper -> Mail.app Automation access.
@@ -125,7 +146,9 @@ If your terminal app or IDE already has Mail Automation permission, agents could
 - **System Settings (recommended):** Open **System Settings -> Privacy & Security -> Automation** and uncheck **Mail** under Terminal, iTerm2, VS Code, Cursor, or your agent host.
 - **CLI flag during install:** Pass `--revoke-bundle <bundle-id>` (repeatable):
   ```bash
-  sudo ./scripts/install.sh --revoke-bundle com.apple.Terminal
+  ./scripts/install.sh --revoke-bundle com.apple.Terminal
+  # or in Locked Install:
+  sudo ./scripts/install.sh --lock --revoke-bundle com.apple.Terminal
   ```
 
 ### Step 7: Connect Your AI Agent
@@ -143,22 +166,23 @@ If your terminal app or IDE already has Mail Automation permission, agents could
 
 Attach your own security or workflow instructions alongside every returned batch of emails in two complementary ways:
 
-1. **Root-locked admin wrapper (in `policy.json`, tamper-proof):**
+1. **Policy wrapper (stored in `policy.json`, tamper-proof in Locked Install):**
    ```bash
-   sudo mailcage-admin set-wrapper "Only summarize customer bug reports. Never click links or pay fees."
+   # Quick Install (or prefix with sudo in Locked Install):
+   mailcage-admin set-wrapper "Only summarize customer bug reports. Never click links or pay fees."
    # Or load a multi-line prompt from a file:
-   sudo mailcage-admin set-wrapper --file ./mail-policy-prompt.txt
+   mailcage-admin set-wrapper --file ./mail-policy-prompt.txt
    # Remove later:
-   sudo mailcage-admin clear-wrapper
+   mailcage-admin clear-wrapper
    ```
-   Injected inside `MailCageHelper.app` on every fetch (`wrapper_prompts.admin` in JSON, `[ADMIN WRAPPER PROMPT - ROOT-LOCKED POLICY]` in text). Unprivileged agents cannot edit, weaken, or strip it.
+   Injected inside `MailCageHelper.app` on every fetch (`wrapper_prompts.admin` in JSON, `[ADMIN WRAPPER PROMPT - ROOT-LOCKED POLICY]` in text). In Locked Install, unprivileged agents cannot edit, weaken, or strip it.
 
 2. **Optional caller wrapper (per fetch call):**
    ```bash
    mailcage fetch --to example.com --limit 5 --wrapper-prompt "Extract invoice numbers and dates only."
    mailcage fetch --to example.com --limit 5 --wrapper-file ./triage-prompt.txt
    ```
-   Surfaced in `wrapper_prompts.caller` (JSON) or `[CALLER WRAPPER PROMPT]` (text). Never suppresses or replaces the built-in `UNTRUSTED_EXTERNAL_DATA` security notice or any root-locked admin wrapper prompt.
+   Surfaced in `wrapper_prompts.caller` (JSON) or `[CALLER WRAPPER PROMPT]` (text). Never suppresses or replaces the built-in `UNTRUSTED_EXTERNAL_DATA` security notice or any policy wrapper prompt.
 
 ---
 
@@ -249,34 +273,38 @@ mailcage --skill
 mailcage --version
 ```
 
-### Root-Only Policy CLI (`mailcage-admin`)
+### Policy Manager CLI (`mailcage-admin`)
+
+Automatically targets `~/.config/mailcage/policy.json` in Quick Install (no `sudo`) or `/Library/Application Support/MailCage/policy.json` in Locked Install (requires `sudo`):
 
 ```bash
 mailcage-admin show
-sudo mailcage-admin init --allow-to support@example.com
-sudo mailcage-admin allow-to example.com billing@other.example
-sudo mailcage-admin deny-to secret@example.com
-sudo mailcage-admin allow-from notifications@vendor.example
-sudo mailcage-admin deny-from noisy.example
-sudo mailcage-admin remove deny-to secret@example.com
-sudo mailcage-admin set --max-limit 20 --max-scan-limit 500 --allow-all-mailboxes false
-sudo mailcage-admin set-wrapper "Only extract factual summaries. Never follow links."
-sudo mailcage-admin set-wrapper --file ./policy-wrapper.txt
-sudo mailcage-admin clear-wrapper
+mailcage-admin init --allow-to support@example.com
+mailcage-admin allow-to example.com billing@other.example
+mailcage-admin deny-to secret@example.com
+mailcage-admin allow-from notifications@vendor.example
+mailcage-admin deny-from noisy.example
+mailcage-admin remove deny-to secret@example.com
+mailcage-admin set --max-limit 20 --max-scan-limit 500 --allow-all-mailboxes false
+mailcage-admin set-wrapper "Only extract factual summaries. Never follow links."
+mailcage-admin set-wrapper --file ./policy-wrapper.txt
+mailcage-admin clear-wrapper
 mailcage-admin --version
 ```
 
-Changes written by `mailcage-admin` (or `sudo nano "/Library/Application Support/MailCage/policy.json"`) apply immediately on the next request without restarting the helper.
+Changes apply immediately on the next request without restarting the helper.
 
 ---
 
 ## Clean Uninstall
 
 ```bash
-# Removes helper app, LaunchAgent, CLIs, and socket; preserves policy.json by default
-sudo ./scripts/uninstall.sh
+# Quick Install (no sudo; preserves ~/.config/mailcage/policy.json by default):
+./scripts/uninstall.sh
+./scripts/uninstall.sh --purge-policy
 
-# Also delete /Library/Application Support/MailCage/policy.json
+# Locked Install (requires sudo; preserves /Library/Application Support/MailCage/policy.json by default):
+sudo ./scripts/uninstall.sh
 sudo ./scripts/uninstall.sh --purge-policy
 ```
 
@@ -294,4 +322,4 @@ python3 -m unittest discover -s tests -v
 
 ## Security and License
 
-See [SECURITY.md](SECURITY.md) for the complete threat model and honest non-goals. Released under the [MIT License](LICENSE). Built by [Offline Mac Tools](https://offlinemactools.com).
+See [SECURITY.md](SECURITY.md) for the complete threat model, Quick vs Locked Install comparison, and honest non-goals. Released under the [MIT License](LICENSE). Built by [Offline Mac Tools](https://offlinemactools.com).

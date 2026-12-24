@@ -19,6 +19,7 @@ from mailcage.policy import (
     SYSTEM_POLICY_PATH,
     PolicyError,
     load_policy,
+    resolve_active_policy,
 )
 from mailcage.skill import SKILL_MARKDOWN
 
@@ -153,15 +154,22 @@ def _cmd_health(_args: argparse.Namespace) -> int:
 
 
 def _cmd_policy(_args: argparse.Namespace) -> int:
-    """Read-only view of the root-locked system policy. Agents cannot edit policy."""
+    """Read-only view of the active policy (locked or user mode). Agents cannot edit via mailcage."""
+    policy_path, require_root, mode = resolve_active_policy()
     try:
-        policy = load_policy(SYSTEM_POLICY_PATH, require_root_owned=True)
+        policy = load_policy(policy_path, require_root_owned=require_root)
     except PolicyError as exc:
         return _print_error(exc.code, exc.message, fmt="json")
+    admin_hint = (
+        "Managed exclusively by root via: sudo mailcage-admin ..."
+        if mode == "locked"
+        else "Managed via: mailcage-admin ... (upgrade to root-locked mode with: sudo ./scripts/install.sh --lock)"
+    )
     out = {
-        "policy_path": str(SYSTEM_POLICY_PATH),
+        "mode": mode,
+        "policy_path": str(policy_path),
         "read_only": True,
-        "note": "Managed exclusively by root via: sudo mailcage-admin ...",
+        "note": admin_hint,
         "policy": policy.to_dict(),
     }
     print(json.dumps(out, indent=2, ensure_ascii=False))
@@ -170,10 +178,25 @@ def _cmd_policy(_args: argparse.Namespace) -> int:
 
 def run_doctor(
     socket_path: Path = DEFAULT_SOCKET_PATH,
-    policy_path: Path = SYSTEM_POLICY_PATH,
-    require_root_owned: bool = True,
+    policy_path: Optional[Path] = None,
+    require_root_owned: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Run read-only diagnostic checks on socket, helper bridge, and policy."""
+    if policy_path is None:
+        resolved_path, resolved_root, mode = resolve_active_policy()
+        effective_policy_path = resolved_path
+        effective_require_root = (
+            resolved_root if require_root_owned is None else bool(require_root_owned)
+        )
+    else:
+        effective_policy_path = Path(policy_path)
+        effective_require_root = (
+            True if require_root_owned is None else bool(require_root_owned)
+        )
+        mode = "locked" if effective_require_root else "user"
+
+    install_cmd = "sudo ./scripts/install.sh --lock" if mode == "locked" else "./scripts/install.sh"
+    admin_cmd = "sudo mailcage-admin" if mode == "locked" else "mailcage-admin"
     checks: list[dict[str, Any]] = []
 
     # 1. Socket presence and 0600 permissions
@@ -184,14 +207,14 @@ def run_doctor(
                 "name": "socket",
                 "status": "fail",
                 "detail": f"Socket not found at {socket_path}.",
-                "fix": "Run: sudo ./scripts/install.sh (or kickstart LaunchAgent com.offlinemactools.mailcage.helper).",
+                "fix": f"Run: {install_cmd} (or kickstart LaunchAgent com.offlinemactools.mailcage.helper).",
             }
         )
     else:
         try:
             st = os.lstat(socket_path)
             is_sock = stat.S_ISSOCK(st.st_mode)
-            mode = stat.S_IMODE(st.st_mode)
+            mode_bits = stat.S_IMODE(st.st_mode)
             if not is_sock:
                 checks.append(
                     {
@@ -201,12 +224,12 @@ def run_doctor(
                         "fix": "Restart LaunchAgent: launchctl kickstart -k gui/$(id -u)/com.offlinemactools.mailcage.helper",
                     }
                 )
-            elif mode != 0o600:
+            elif mode_bits != 0o600:
                 checks.append(
                     {
                         "name": "socket",
                         "status": "warn",
-                        "detail": f"Socket {socket_path} has mode {oct(mode)}, expected 0o600.",
+                        "detail": f"Socket {socket_path} has mode {oct(mode_bits)}, expected 0o600.",
                         "fix": f"chmod 600 {socket_path}",
                     }
                 )
@@ -234,11 +257,12 @@ def run_doctor(
     client = BridgeClient(socket_path=socket_path, timeout=5.0)
     try:
         bridge_health = client.health()
+        bridge_mode = "locked" if bridge_health.get("require_root_owned") else "user"
         checks.append(
             {
                 "name": "helper_bridge",
                 "status": "pass",
-                "detail": f"MailCageHelper bridge reachable (pid={bridge_health.get('pid')}).",
+                "detail": f"MailCageHelper bridge reachable (pid={bridge_health.get('pid')}, mode={bridge_mode}).",
                 "fix": None,
             }
         )
@@ -248,30 +272,37 @@ def run_doctor(
                 "name": "helper_bridge",
                 "status": "fail",
                 "detail": f"{exc.code}: {exc.message}",
-                "fix": "Install or restart helper: sudo ./scripts/install.sh",
+                "fix": f"Install or restart helper: {install_cmd}",
             }
         )
 
-    # 3. Root-owned policy integrity
+    # 3. Policy integrity
     loaded_policy = None
     try:
-        loaded_policy = load_policy(policy_path, require_root_owned=require_root_owned)
-        ownership_note = "root-owned, mode non-writable" if require_root_owned else "loaded"
+        loaded_policy = load_policy(
+            effective_policy_path,
+            require_root_owned=effective_require_root,
+        )
+        ownership_note = (
+            "root-owned, mode non-writable"
+            if effective_require_root
+            else "user-owned (Quick Install)"
+        )
         checks.append(
             {
                 "name": "policy_integrity",
                 "status": "pass",
-                "detail": f"Policy valid at {policy_path} ({ownership_note}).",
+                "detail": f"Policy valid at {effective_policy_path} ({ownership_note}).",
                 "fix": None,
             }
         )
     except PolicyError as exc:
         if exc.code == "POLICY_MISSING":
-            fix = "Run: sudo ./scripts/install.sh (or sudo mailcage-admin init)"
+            fix = f"Run: {install_cmd} (or {admin_cmd} init)"
         elif exc.code == "POLICY_INSECURE":
-            fix = "Run: sudo ./scripts/install.sh to lock ownership to root:wheel (0644)."
+            fix = "Run: sudo ./scripts/install.sh --lock to lock ownership to root:wheel (0644)."
         else:
-            fix = f"Fix JSON syntax/schema in {policy_path} using sudo mailcage-admin."
+            fix = f"Fix JSON syntax/schema in {effective_policy_path} using {admin_cmd}."
         checks.append(
             {
                 "name": "policy_integrity",
@@ -294,7 +325,7 @@ def run_doctor(
                         "allow_to is empty (default-deny active): all fetch queries will be "
                         "rejected until at least one address or domain is allowlisted."
                     ),
-                    "fix": "sudo mailcage-admin allow-to support@example.com",
+                    "fix": f"{admin_cmd} allow-to support@example.com",
                 }
             )
         else:
@@ -326,24 +357,24 @@ def run_doctor(
 
     return {
         "ok": not has_fail,
+        "mode": mode,
         "status": overall,
         "version": __version__,
         "socket_path": str(socket_path),
-        "policy_path": str(policy_path),
+        "policy_path": str(effective_policy_path),
         "checks": checks,
     }
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    report = run_doctor(
-        socket_path=DEFAULT_SOCKET_PATH,
-        policy_path=SYSTEM_POLICY_PATH,
-        require_root_owned=True,
-    )
+    report = run_doctor(socket_path=DEFAULT_SOCKET_PATH)
     if args.as_json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
-        print(f"MailCage Doctor (v{report['version']}) - status: {report['status'].upper()}")
+        print(
+            f"MailCage Doctor (v{report['version']}) - "
+            f"mode: {report['mode'].upper()} - status: {report['status'].upper()}"
+        )
         for check in report["checks"]:
             tag = check["status"].upper()
             print(f"  [{tag}] {check['name']}: {check['detail']}")
@@ -351,6 +382,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 print(f"         Fix: {check['fix']}")
         if report["status"] == "ok":
             print("  Tip: Run 'mailcage mailboxes' to confirm MailCageHelper -> Mail.app Automation access.")
+            if report["mode"] == "user":
+                print(
+                    "  Tip: Running in Quick Install (no sudo). For autonomous agents, "
+                    "upgrade to Locked Install anytime: sudo ./scripts/install.sh --lock"
+                )
     return 0 if report["ok"] else 1
 
 

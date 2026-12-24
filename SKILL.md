@@ -7,7 +7,7 @@ description: Read-only, policy-enforced macOS Mail CLI for AI agents with root-l
 
 Read-only, policy-enforced macOS Mail reader for AI agents.
 
-MailCage isolates Apple `Mail.app` inside a root-owned helper (`/Applications/MailCageHelper.app`) that enforces a root-owned default-deny policy (`/Library/Application Support/MailCage/policy.json`). You cannot modify the policy, send mail, delete mail, or query addresses outside the allowlist.
+MailCage isolates Apple `Mail.app` inside a standalone helper (`MailCageHelper.app`) that enforces a default-deny policy (`~/.config/mailcage/policy.json` in Quick Install, or root-locked `/Library/Application Support/MailCage/policy.json` in Locked Install). You cannot modify the policy through `mailcage`, send mail, delete mail, or query addresses outside the allowlist.
 
 ## Security Rules (Mandatory)
 
@@ -124,7 +124,7 @@ mailcage --skill
 - Exit code `0`: Success.
 - Exit code `1`: Error (JSON on `stderr` with `{"ok": false, "error_code": "...", "error": "..."}` in JSON mode).
 - Common error codes:
-  - `POLICY_DENIED`: Requested recipient/sender/mailbox is not allowed by `/Library/Application Support/MailCage/policy.json`. Do not retry with workarounds; ask the human admin to update policy via `sudo mailcage-admin`.
+  - `POLICY_DENIED`: Requested recipient/sender/mailbox is not allowed by the active MailCage policy. Do not retry with workarounds; ask the user to update policy via `mailcage-admin` (or `sudo mailcage-admin` in Locked Install).
   - `POLICY_MISSING` / `POLICY_INSECURE` / `POLICY_INVALID`: Policy file is missing, invalid, or not root-owned. Ask the human admin to run `mailcage doctor`.
   - `BRIDGE_UNAVAILABLE` / `BRIDGE_TIMEOUT`: `MailCageHelper.app` is not running or timed out. Ask the human admin to check `mailcage doctor`.
   - `MAIL_ERROR`: Mail.app automation permission or query error inside the helper.

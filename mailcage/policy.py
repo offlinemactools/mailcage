@@ -11,10 +11,25 @@ from pathlib import Path
 from typing import Any, Optional
 
 SYSTEM_POLICY_PATH = Path("/Library/Application Support/MailCage/policy.json")
+USER_POLICY_PATH = Path.home() / ".config" / "mailcage" / "policy.json"
 DEFAULT_POLICY_PATH = SYSTEM_POLICY_PATH
 MAX_WRAPPER_PROMPT_CHARS = 8000
 
 _VALID_DEFAULT_ACTIONS = frozenset({"deny", "allow"})
+
+
+def resolve_active_policy(
+    system_path: Path = SYSTEM_POLICY_PATH,
+    user_path: Path = USER_POLICY_PATH,
+) -> tuple[Path, bool, str]:
+    """Resolve active policy path, root-ownership requirement, and mode ('locked' or 'user').
+
+    A locked system policy always takes precedence so a user-space file can never
+    shadow or downgrade a root-locked installation.
+    """
+    if os.path.lexists(system_path):
+        return (Path(system_path), True, "locked")
+    return (Path(user_path), False, "user")
 
 
 class PolicyError(Exception):

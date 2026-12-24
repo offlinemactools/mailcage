@@ -1,4 +1,4 @@
-"""Root-only admin CLI for managing /Library/Application Support/MailCage/policy.json."""
+"""Policy manager CLI for MailCage (user mode or root-locked system mode)."""
 
 from __future__ import annotations
 
@@ -14,10 +14,12 @@ from mailcage import __version__
 from mailcage.policy import (
     MAX_WRAPPER_PROMPT_CHARS,
     SYSTEM_POLICY_PATH,
+    USER_POLICY_PATH,
     Policy,
     PolicyError,
     init_policy,
     load_policy,
+    resolve_active_policy,
     save_policy,
 )
 
@@ -30,9 +32,9 @@ def _require_root() -> None:
                     "ok": False,
                     "error_code": "ROOT_REQUIRED",
                     "error": (
-                        "Modifying the MailCage policy requires root privileges so unprivileged "
-                        "agents cannot override allowlist/denylist rules. Re-run with sudo: "
-                        "sudo mailcage-admin ..."
+                        "Modifying a root-locked MailCage policy requires root privileges so "
+                        "unprivileged agents cannot override allowlist/denylist rules. "
+                        "Re-run with sudo: sudo mailcage-admin ..."
                     ),
                 },
                 indent=2,
@@ -42,11 +44,15 @@ def _require_root() -> None:
         raise SystemExit(1)
 
 
-def _enforce_root_ownership(policy_path: Path) -> None:
-    os.chown(policy_path.parent, 0, 0)
-    os.chmod(policy_path.parent, 0o755)
-    os.chown(policy_path, 0, 0)
-    os.chmod(policy_path, 0o644)
+def _finalize_policy_permissions(policy_path: Path, locked: bool) -> None:
+    if locked:
+        os.chown(policy_path.parent, 0, 0)
+        os.chmod(policy_path.parent, 0o755)
+        os.chown(policy_path, 0, 0)
+        os.chmod(policy_path, 0o644)
+    else:
+        os.chmod(policy_path.parent, 0o700)
+        os.chmod(policy_path, 0o600)
 
 
 def _mutate_list(
@@ -54,6 +60,7 @@ def _mutate_list(
     field_name: str,
     rules: list[str],
     action: str,
+    locked: bool,
 ) -> Policy:
     if policy_path.exists():
         policy = load_policy(policy_path, require_root_owned=False)
@@ -72,8 +79,8 @@ def _mutate_list(
         current = [r for r in current if r.lower() not in remove_set]
 
     updated = dataclasses.replace(policy, **{field_name: current})
-    save_policy(updated, policy_path, dir_mode=0o755)
-    _enforce_root_ownership(policy_path)
+    save_policy(updated, policy_path, dir_mode=0o755 if locked else 0o700)
+    _finalize_policy_permissions(policy_path, locked=locked)
     return updated
 
 
@@ -81,8 +88,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mailcage-admin",
         description=(
-            "Root-only policy manager for /Library/Application Support/MailCage/policy.json. "
-            "Unprivileged agents cannot modify this file."
+            "Policy manager for MailCage. Automatically targets root-locked "
+            "/Library/Application Support/MailCage/policy.json (requires sudo) when "
+            "Locked Install is active, or ~/.config/mailcage/policy.json in Quick Install."
         ),
     )
     parser.add_argument(
@@ -90,11 +98,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"mailcage-admin {__version__}",
     )
+    parser.add_argument(
+        "--locked",
+        action="store_true",
+        help="Explicitly target root-locked /Library/Application Support/MailCage/policy.json (requires sudo).",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("show", help="Show the active policy (read-only, no sudo needed).")
 
-    p_init = sub.add_parser("init", help="Initialize a default-deny root-owned policy.json.")
+    p_init = sub.add_parser("init", help="Initialize a default-deny policy.json.")
     p_init.add_argument("--allow-to", nargs="*", default=[], help="Initial allowlisted emails/domains.")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing policy.json.")
 
@@ -119,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sw = sub.add_parser(
         "set-wrapper",
-        help="Set a root-locked custom wrapper prompt attached to every fetch response.",
+        help="Set a policy wrapper prompt attached to every fetch response.",
     )
     p_sw.add_argument(
         "text",
@@ -136,38 +149,72 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "clear-wrapper",
-        help="Clear the root-locked custom wrapper prompt from policy.json.",
+        help="Clear the policy wrapper prompt from policy.json.",
     )
 
     return parser
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(
+    argv: Optional[list[str]] = None,
+    *,
+    system_policy_path: Path = SYSTEM_POLICY_PATH,
+    user_policy_path: Path = USER_POLICY_PATH,
+) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    policy_path = SYSTEM_POLICY_PATH
+
+    if args.locked:
+        policy_path = Path(system_policy_path)
+        locked = True
+        mode = "locked"
+    else:
+        policy_path, locked, mode = resolve_active_policy(
+            system_path=system_policy_path,
+            user_path=user_policy_path,
+        )
 
     try:
         if args.cmd == "show":
-            policy = load_policy(policy_path, require_root_owned=True)
+            policy = load_policy(policy_path, require_root_owned=locked)
             print(
                 json.dumps(
-                    {"ok": True, "policy_path": str(policy_path), "policy": policy.to_dict()},
+                    {
+                        "ok": True,
+                        "mode": mode,
+                        "policy_path": str(policy_path),
+                        "policy": policy.to_dict(),
+                    },
                     indent=2,
                     ensure_ascii=False,
                 )
             )
             return 0
 
-        _require_root()
+        if locked:
+            _require_root()
+
+        dir_mode = 0o755 if locked else 0o700
 
         if args.cmd == "init":
             policy = init_policy(policy_path, allow_to=args.allow_to or [], overwrite=args.force)
-            _enforce_root_ownership(policy_path)
+            _finalize_policy_permissions(policy_path, locked=locked)
         elif args.cmd in ("allow-to", "deny-to", "allow-from", "deny-from"):
-            policy = _mutate_list(policy_path, args.cmd.replace("-", "_"), args.rules, "add")
+            policy = _mutate_list(
+                policy_path,
+                args.cmd.replace("-", "_"),
+                args.rules,
+                "add",
+                locked=locked,
+            )
         elif args.cmd == "remove":
-            policy = _mutate_list(policy_path, args.list_name.replace("-", "_"), args.rules, "remove")
+            policy = _mutate_list(
+                policy_path,
+                args.list_name.replace("-", "_"),
+                args.rules,
+                "remove",
+                locked=locked,
+            )
         elif args.cmd == "set":
             policy = load_policy(policy_path, require_root_owned=False)
             updates: dict[str, Any] = {}
@@ -180,8 +227,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             if args.default_action is not None:
                 updates["default_action"] = args.default_action
             policy = dataclasses.replace(policy, **updates)
-            save_policy(policy, policy_path, dir_mode=0o755)
-            _enforce_root_ownership(policy_path)
+            save_policy(policy, policy_path, dir_mode=dir_mode)
+            _finalize_policy_permissions(policy_path, locked=locked)
         elif args.cmd == "set-wrapper":
             if args.text is not None and args.wrapper_file is not None:
                 raise PolicyError(
@@ -216,19 +263,24 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             policy = load_policy(policy_path, require_root_owned=False)
             policy = dataclasses.replace(policy, wrapper_prompt=cleaned_wrapper)
-            save_policy(policy, policy_path, dir_mode=0o755)
-            _enforce_root_ownership(policy_path)
+            save_policy(policy, policy_path, dir_mode=dir_mode)
+            _finalize_policy_permissions(policy_path, locked=locked)
         elif args.cmd == "clear-wrapper":
             policy = load_policy(policy_path, require_root_owned=False)
             policy = dataclasses.replace(policy, wrapper_prompt="")
-            save_policy(policy, policy_path, dir_mode=0o755)
-            _enforce_root_ownership(policy_path)
+            save_policy(policy, policy_path, dir_mode=dir_mode)
+            _finalize_policy_permissions(policy_path, locked=locked)
         else:
             raise PolicyError("INVALID_COMMAND", f"Unknown command: {args.cmd}")
 
         print(
             json.dumps(
-                {"ok": True, "policy_path": str(policy_path), "policy": policy.to_dict()},
+                {
+                    "ok": True,
+                    "mode": mode,
+                    "policy_path": str(policy_path),
+                    "policy": policy.to_dict(),
+                },
                 indent=2,
                 ensure_ascii=False,
             )
