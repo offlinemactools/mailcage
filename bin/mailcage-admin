@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real repository directory even when invoked through a symlink.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+
+# Run Python in isolated mode (-I) so files in the caller's working directory
+# can never shadow Python standard library modules.
+exec /usr/bin/python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from mailcage.admin import main
+raise SystemExit(main(sys.argv[2:]))
+' "$REPO_DIR" "$@"

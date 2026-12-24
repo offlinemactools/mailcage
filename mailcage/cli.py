@@ -1,0 +1,441 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+from mailcage import __version__, extractor, formatter
+from mailcage.bridge import (
+    DEFAULT_SOCKET_PATH,
+    BridgeClient,
+    BridgeError,
+)
+from mailcage.policy import (
+    SYSTEM_POLICY_PATH,
+    PolicyError,
+    load_policy,
+)
+from mailcage.skill import SKILL_MARKDOWN
+
+
+def _extracted_from_dict(data: dict[str, Any]) -> extractor.ExtractedEmail:
+    return extractor.ExtractedEmail(
+        id=str(data.get("id", "")),
+        message_id=str(data.get("message_id", "")),
+        account=str(data.get("account", "")),
+        mailbox=str(data.get("mailbox", "")),
+        date=str(data.get("date", "")),
+        sender=str(data.get("sender", "")),
+        to=list(data.get("to") or []),
+        cc=list(data.get("cc") or []),
+        delivered_to=list(data.get("delivered_to") or []),
+        matched_recipients=list(data.get("matched_recipients") or []),
+        subject=str(data.get("subject", "")),
+        read=bool(data.get("read", False)),
+        email_content=str(data.get("email_content", "")),
+        content_extraction=dict(data.get("content_extraction") or {}),
+        attachments=list(data.get("attachments") or []),
+    )
+
+
+def _print_error(code: str, message: str, fmt: str = "json") -> int:
+    if fmt == "json":
+        payload = {
+            "ok": False,
+            "error_code": code,
+            "error": message,
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False), file=sys.stderr)
+    else:
+        print(f"Error [{code}]: {message}", file=sys.stderr)
+    return 1
+
+
+def _cmd_fetch(args: argparse.Namespace) -> int:
+    fmt = args.format
+    client = BridgeClient(socket_path=DEFAULT_SOCKET_PATH, timeout=args.timeout)
+    params = {
+        "to": args.to,
+        "from": args.sender,
+        "account": args.account,
+        "mailbox": args.mailbox,
+        "all_mailboxes": args.all_mailboxes,
+        "limit": args.limit,
+        "scan_limit": args.scan_limit,
+        "since_days": args.since_days,
+        "max_chars": args.max_chars,
+    }
+    try:
+        response = client.fetch(params)
+    except BridgeError as exc:
+        return _print_error(exc.code, exc.message, fmt=fmt)
+
+    emails = [_extracted_from_dict(item) for item in response.get("emails", [])]
+    query_summary = dict(response.get("query") or {})
+    query_summary["filtered_by_policy"] = int(response.get("filtered_by_policy", 0))
+
+    if fmt == "text":
+        print(formatter.format_text(emails, query=query_summary))
+    else:
+        print(formatter.format_json(emails, query=query_summary, pretty=not args.compact))
+    return 0
+
+
+def _cmd_mailboxes(args: argparse.Namespace) -> int:
+    client = BridgeClient(socket_path=DEFAULT_SOCKET_PATH, timeout=args.timeout)
+    try:
+        resp = client.list_mailboxes()
+    except BridgeError as exc:
+        return _print_error(exc.code, exc.message, fmt="json")
+    print(json.dumps(resp, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _cmd_health(_args: argparse.Namespace) -> int:
+    client = BridgeClient(socket_path=DEFAULT_SOCKET_PATH, timeout=10.0)
+    try:
+        resp = client.health()
+    except BridgeError as exc:
+        return _print_error(exc.code, exc.message, fmt="json")
+    print(json.dumps(resp, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _cmd_policy(_args: argparse.Namespace) -> int:
+    """Read-only view of the root-locked system policy. Agents cannot edit policy."""
+    try:
+        policy = load_policy(SYSTEM_POLICY_PATH, require_root_owned=True)
+    except PolicyError as exc:
+        return _print_error(exc.code, exc.message, fmt="json")
+    out = {
+        "policy_path": str(SYSTEM_POLICY_PATH),
+        "read_only": True,
+        "note": "Managed exclusively by root via: sudo mailcage-admin ...",
+        "policy": policy.to_dict(),
+    }
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_doctor(
+    socket_path: Path = DEFAULT_SOCKET_PATH,
+    policy_path: Path = SYSTEM_POLICY_PATH,
+    require_root_owned: bool = True,
+) -> dict[str, Any]:
+    """Run read-only diagnostic checks on socket, helper bridge, and policy."""
+    checks: list[dict[str, Any]] = []
+
+    # 1. Socket presence and 0600 permissions
+    sock_exists = os.path.lexists(socket_path)
+    if not sock_exists:
+        checks.append(
+            {
+                "name": "socket",
+                "status": "fail",
+                "detail": f"Socket not found at {socket_path}.",
+                "fix": "Run: sudo ./scripts/install.sh (or kickstart LaunchAgent com.offlinemactools.mailcage.helper).",
+            }
+        )
+    else:
+        try:
+            st = os.lstat(socket_path)
+            is_sock = stat.S_ISSOCK(st.st_mode)
+            mode = stat.S_IMODE(st.st_mode)
+            if not is_sock:
+                checks.append(
+                    {
+                        "name": "socket",
+                        "status": "fail",
+                        "detail": f"{socket_path} exists but is not a Unix socket.",
+                        "fix": "Restart LaunchAgent: launchctl kickstart -k gui/$(id -u)/com.offlinemactools.mailcage.helper",
+                    }
+                )
+            elif mode != 0o600:
+                checks.append(
+                    {
+                        "name": "socket",
+                        "status": "warn",
+                        "detail": f"Socket {socket_path} has mode {oct(mode)}, expected 0o600.",
+                        "fix": f"chmod 600 {socket_path}",
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "name": "socket",
+                        "status": "pass",
+                        "detail": f"Socket present at {socket_path} (mode 0o600).",
+                        "fix": None,
+                    }
+                )
+        except OSError as exc:
+            checks.append(
+                {
+                    "name": "socket",
+                    "status": "fail",
+                    "detail": f"Cannot stat socket {socket_path}: {exc}",
+                    "fix": "Check permissions on ~/.local/state/mailcage.",
+                }
+            )
+
+    # 2. Helper bridge reachability
+    bridge_health: Optional[dict[str, Any]] = None
+    client = BridgeClient(socket_path=socket_path, timeout=5.0)
+    try:
+        bridge_health = client.health()
+        checks.append(
+            {
+                "name": "helper_bridge",
+                "status": "pass",
+                "detail": f"MailCageHelper bridge reachable (pid={bridge_health.get('pid')}).",
+                "fix": None,
+            }
+        )
+    except BridgeError as exc:
+        checks.append(
+            {
+                "name": "helper_bridge",
+                "status": "fail",
+                "detail": f"{exc.code}: {exc.message}",
+                "fix": "Install or restart helper: sudo ./scripts/install.sh",
+            }
+        )
+
+    # 3. Root-owned policy integrity
+    loaded_policy = None
+    try:
+        loaded_policy = load_policy(policy_path, require_root_owned=require_root_owned)
+        ownership_note = "root-owned, mode non-writable" if require_root_owned else "loaded"
+        checks.append(
+            {
+                "name": "policy_integrity",
+                "status": "pass",
+                "detail": f"Policy valid at {policy_path} ({ownership_note}).",
+                "fix": None,
+            }
+        )
+    except PolicyError as exc:
+        if exc.code == "POLICY_MISSING":
+            fix = "Run: sudo ./scripts/install.sh (or sudo mailcage-admin init)"
+        elif exc.code == "POLICY_INSECURE":
+            fix = "Run: sudo ./scripts/install.sh to lock ownership to root:wheel (0644)."
+        else:
+            fix = f"Fix JSON syntax/schema in {policy_path} using sudo mailcage-admin."
+        checks.append(
+            {
+                "name": "policy_integrity",
+                "status": "fail",
+                "detail": f"{exc.code}: {exc.message}",
+                "fix": fix,
+            }
+        )
+
+    # 4. Active allow_to allowlist count
+    if loaded_policy is not None:
+        allow_count = len(loaded_policy.allow_to)
+        deny_count = len(loaded_policy.deny_to)
+        if loaded_policy.default_action == "deny" and allow_count == 0:
+            checks.append(
+                {
+                    "name": "allowlist",
+                    "status": "warn",
+                    "detail": (
+                        "allow_to is empty (default-deny active): all fetch queries will be "
+                        "rejected until at least one address or domain is allowlisted."
+                    ),
+                    "fix": "sudo mailcage-admin allow-to support@example.com",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "name": "allowlist",
+                    "status": "pass",
+                    "detail": (
+                        f"default_action={loaded_policy.default_action}, "
+                        f"allow_to={allow_count} rule(s), deny_to={deny_count} rule(s), "
+                        f"max_limit={loaded_policy.max_limit}."
+                    ),
+                    "fix": None,
+                }
+            )
+    else:
+        checks.append(
+            {
+                "name": "allowlist",
+                "status": "fail",
+                "detail": "Skipped because policy could not be loaded.",
+                "fix": "Resolve policy_integrity first.",
+            }
+        )
+
+    has_fail = any(c["status"] == "fail" for c in checks)
+    has_warn = any(c["status"] == "warn" for c in checks)
+    overall = "fail" if has_fail else ("warn" if has_warn else "ok")
+
+    return {
+        "ok": not has_fail,
+        "status": overall,
+        "version": __version__,
+        "socket_path": str(socket_path),
+        "policy_path": str(policy_path),
+        "checks": checks,
+    }
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    report = run_doctor(
+        socket_path=DEFAULT_SOCKET_PATH,
+        policy_path=SYSTEM_POLICY_PATH,
+        require_root_owned=True,
+    )
+    if args.as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(f"MailCage Doctor (v{report['version']}) - status: {report['status'].upper()}")
+        for check in report["checks"]:
+            tag = check["status"].upper()
+            print(f"  [{tag}] {check['name']}: {check['detail']}")
+            if check.get("fix"):
+                print(f"         Fix: {check['fix']}")
+        if report["status"] == "ok":
+            print("  Tip: Run 'mailcage mailboxes' to confirm MailCageHelper -> Mail.app Automation access.")
+    return 0 if report["ok"] else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mailcage",
+        description=(
+            "Read-only, policy-enforced, untrusted-data-framed macOS Mail CLI for AI agents "
+            "(isolated via root-locked MailCageHelper.app)."
+        ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"mailcage {__version__}",
+    )
+    parser.add_argument(
+        "--skill",
+        action="store_true",
+        help="Print the self-contained Agent Skill manual (Markdown) and exit.",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=False)
+
+    # fetch
+    p_fetch = subparsers.add_parser(
+        "fetch",
+        help="Fetch emails addressed to an allowlisted email address or domain.",
+    )
+    p_fetch.add_argument(
+        "--to",
+        required=True,
+        help="Target recipient email address (e.g. support@example.com) or domain (e.g. example.com).",
+    )
+    p_fetch.add_argument(
+        "--from",
+        dest="sender",
+        default=None,
+        help="Optional sender email or domain filter.",
+    )
+    p_fetch.add_argument("--account", default=None, help="Optional Mail.app account name filter.")
+    p_fetch.add_argument(
+        "--mailbox",
+        default=None,
+        help="Mailbox name to search (default: INBOX across accounts).",
+    )
+    p_fetch.add_argument(
+        "--all-mailboxes",
+        action="store_true",
+        help="Search across non-Trash/Junk mailboxes (requires policy allow_all_mailboxes=true).",
+    )
+    p_fetch.add_argument("--limit", type=int, default=10, help="Max emails to return (default: 10).")
+    p_fetch.add_argument(
+        "--scan-limit",
+        type=int,
+        default=300,
+        help="Max recent messages per mailbox to scan (default: 300).",
+    )
+    p_fetch.add_argument(
+        "--since-days",
+        type=int,
+        default=None,
+        help="Only inspect emails received within the last N days.",
+    )
+    p_fetch.add_argument(
+        "--max-chars",
+        type=int,
+        default=12000,
+        help="Maximum characters per email_content before truncation (default: 12000).",
+    )
+    p_fetch.add_argument(
+        "--format",
+        choices=("json", "text"),
+        default="json",
+        help="Output format (default: json).",
+    )
+    p_fetch.add_argument(
+        "--compact",
+        action="store_true",
+        help="Compact single-line JSON output (when --format json).",
+    )
+    p_fetch.add_argument(
+        "--timeout",
+        type=float,
+        default=90.0,
+        help="Socket timeout in seconds (default: 90).",
+    )
+    p_fetch.set_defaults(func=_cmd_fetch)
+
+    # mailboxes
+    p_mb = subparsers.add_parser("mailboxes", help="List available Mail.app accounts and mailboxes.")
+    p_mb.add_argument("--timeout", type=float, default=30.0)
+    p_mb.set_defaults(func=_cmd_mailboxes)
+
+    # health
+    p_health = subparsers.add_parser("health", help="Check MailCageHelper bridge status (JSON).")
+    p_health.set_defaults(func=_cmd_health)
+
+    # doctor
+    p_doc = subparsers.add_parser(
+        "doctor",
+        help="Run diagnostics on helper bridge, socket permissions, and root-owned policy.",
+    )
+    p_doc.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit diagnostic report as structured JSON.",
+    )
+    p_doc.set_defaults(func=_cmd_doctor)
+
+    # policy (read-only)
+    p_pol = subparsers.add_parser(
+        "policy",
+        help="Show the active root-locked policy (read-only; use sudo mailcage-admin to edit).",
+    )
+    p_pol.set_defaults(func=_cmd_policy)
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.skill:
+        print(SKILL_MARKDOWN, end="")
+        return 0
+    if not getattr(args, "command", None):
+        parser.print_help(sys.stderr)
+        return 2
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
