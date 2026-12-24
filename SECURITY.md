@@ -14,7 +14,7 @@ MailCage ships two install modes so you can try it with zero `sudo` friction and
 2. **Locked Install (`sudo ./scripts/install.sh --lock`, tamper-resistant):**
    - Locks `/Applications/MailCageHelper.app` (including its frozen Python copy), `/Library/Application Support/MailCage/policy.json`, `/Library/LaunchAgents/com.offlinemactools.mailcage.helper.plist`, and `/usr/local/bin/mailcage*` to `root:wheel` (non-writable by non-root users).
    - `MailCageHelper.app` verifies root ownership (`uid == 0`), non-symlink status, and no group/world write bits on `policy.json` and its parent directory on every request, failing closed with `POLICY_INSECURE` if tampered with.
-   - **Why we lock all four components together:** Locking only `policy.json` to `root` while leaving `MailCageHelper.app` or its LaunchAgent plist user-writable would be security theater, because a shell agent could simply edit the helper code to skip policy checks. `--lock` locks the entire chain together.
+   - **Why we lock all four components together:** Locking only `policy.json` to `root` while leaving `MailCageHelper.app` or its LaunchAgent plist user-writable would be security theater, because a shell agent could simply edit the helper code to skip policy checks. `--lock` locks the entire chain together, and `sudo ./scripts/uninstall.sh --purge-policy` cleanly reverses every root-owned file if you ever want to remove or downgrade back to Quick Install.
 
 ## Security Boundaries (What MailCage Enforces)
 

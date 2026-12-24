@@ -26,6 +26,11 @@ MailCage is a zero-dependency (Python 3.9+ stdlib), read-only macOS `Mail.app` C
 
 You can start with **Quick Install** and upgrade to **Locked Install** anytime; `sudo ./scripts/install.sh --lock` automatically migrates your existing rules from `~/.config/mailcage/policy.json`.
 
+**When do you actually need `--lock`?**
+- **Interactive agents (you approve commands):** Quick Install (no `sudo`) is enough. Both modes isolate `Mail.app` Automation inside `MailCageHelper.app` so your terminal/IDE can have direct Mail access revoked.
+- **Unattended / auto-approve agents:** Locked Install (`--lock`) prevents a prompt-injected agent from silently running `mailcage-admin allow-to personal@gmail.com` or editing `~/.config/mailcage/policy.json` / `MailCageHelper.app` to escape the allowlist.
+- **Easy to reverse:** `sudo ./scripts/uninstall.sh --purge-policy` removes every root-owned file cleanly (see [Reversing Locked Install and Clean Uninstall](#reversing-locked-install-and-clean-uninstall) below).
+
 ---
 
 ## Step-by-Step Setup
@@ -296,16 +301,49 @@ Changes apply immediately on the next request without restarting the helper.
 
 ---
 
-## Clean Uninstall
+## Reversing Locked Install and Clean Uninstall
+
+Every file created by `scripts/install.sh` (in either Quick or Locked mode) can be removed cleanly with `scripts/uninstall.sh`.
+
+### Complete Removal of Locked Install (Removes All `sudo`-Created Files)
 
 ```bash
-# Quick Install (no sudo; preserves ~/.config/mailcage/policy.json by default):
-./scripts/uninstall.sh
-./scripts/uninstall.sh --purge-policy
-
-# Locked Install (requires sudo; preserves /Library/Application Support/MailCage/policy.json by default):
-sudo ./scripts/uninstall.sh
 sudo ./scripts/uninstall.sh --purge-policy
+tccutil reset AppleEvents com.offlinemactools.mailcage.helper
+```
+
+This stops the LaunchAgent and removes every path created by `sudo ./scripts/install.sh --lock`:
+- `/Applications/MailCageHelper.app`
+- `/Library/LaunchAgents/com.offlinemactools.mailcage.helper.plist`
+- `/usr/local/bin/mailcage` and `/usr/local/bin/mailcage-admin`
+- `/Library/Application Support/MailCage/` (removed when `--purge-policy` is passed; preserved otherwise)
+- `~/.local/state/mailcage/`
+
+To remove the helper and CLIs while keeping `/Library/Application Support/MailCage/policy.json` for a future reinstall, omit `--purge-policy`:
+
+```bash
+sudo ./scripts/uninstall.sh
+```
+
+### Switch Back from Locked Install (`sudo`) to Quick Install (No `sudo`)
+
+Keep your existing rules while reverting to user-space mode:
+
+```bash
+mkdir -p ~/.config/mailcage && cp "/Library/Application Support/MailCage/policy.json" ~/.config/mailcage/policy.json
+sudo ./scripts/uninstall.sh --purge-policy
+./scripts/install.sh
+```
+
+### Uninstall Quick Install (No `sudo` Required)
+
+```bash
+# Removes ~/Applications/MailCageHelper.app, LaunchAgent, ~/.local/bin/mailcage*, and socket;
+# preserves ~/.config/mailcage/policy.json by default:
+./scripts/uninstall.sh
+
+# Or also delete ~/.config/mailcage/policy.json:
+./scripts/uninstall.sh --purge-policy
 ```
 
 Optional: clear MailCageHelper's macOS Automation grant after uninstalling:
