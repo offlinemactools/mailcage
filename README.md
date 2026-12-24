@@ -33,12 +33,27 @@ Upgrading from Quick Install to Locked Install migrates your existing rules auto
   clang --version || xcode-select --install
   ```
 
-### 2. Clone and install
+### 2. Download (or clone) and install
+
+**Option A: Download the verified release tarball (no `git` required)**
+
+```bash
+curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.2.0/mailcage-1.2.0.tar.gz
+curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.2.0/SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
+tar -xzf mailcage-1.2.0.tar.gz && cd mailcage-1.2.0
+```
+
+**Option B: Clone from GitHub**
 
 ```bash
 git clone https://github.com/offlinemactools/mailcage.git
 cd mailcage
+```
 
+Then run either install mode:
+
+```bash
 # Quick Install (no sudo, installs to ~/Applications and ~/.local/bin):
 ./scripts/install.sh
 
