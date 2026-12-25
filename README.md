@@ -35,7 +35,21 @@ Upgrading from Quick Install to Locked Install migrates your existing rules auto
 
 ### 2. Install
 
-**Option A: One-line verified install (recommended)**
+**Option A: Homebrew (macOS)**
+
+Installs the pinned `v1.3.1` source into Homebrew's `libexec` and exposes clean `mailcage-install` / `mailcage-uninstall` wrappers (keeping `brew install` sandbox-clean and zero-`sudo`):
+
+```bash
+brew install offlinemactools/tap/mailcage
+
+# Quick Install (no sudo, installs to ~/Applications and ~/.local/bin):
+mailcage-install
+
+# Or Locked Install (root:wheel, installs to /Applications and /usr/local/bin):
+sudo mailcage-install --lock
+```
+
+**Option B: One-line verified install (recommended without Homebrew)**
 
 Downloads the pinned `v1.3.1` release tarball + `SHA256SUMS.txt` from GitHub Releases, verifies `shasum -a 256` before unpacking, and runs `scripts/install.sh` (inspect first anytime with `curl -fsSL https://offlinemactools.com/mailcage/install.sh | less`):
 
@@ -47,7 +61,7 @@ curl -fsSL https://offlinemactools.com/mailcage/install.sh | bash
 curl -fsSL https://offlinemactools.com/mailcage/install.sh | sudo bash -s -- --lock
 ```
 
-**Option B: Inspect-first manual download (no `git` required)**
+**Option C: Inspect-first manual download (no `git` required)**
 
 ```bash
 curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.3.1/mailcage-1.3.1.tar.gz
@@ -57,7 +71,7 @@ tar -xzf mailcage-1.3.1.tar.gz && cd mailcage-1.3.1
 ./scripts/install.sh              # or: sudo ./scripts/install.sh --lock
 ```
 
-**Option C: Clone from GitHub**
+**Option D: Clone from GitHub**
 
 ```bash
 git clone https://github.com/offlinemactools/mailcage.git
