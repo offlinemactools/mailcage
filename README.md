@@ -33,32 +33,36 @@ Upgrading from Quick Install to Locked Install migrates your existing rules auto
   clang --version || xcode-select --install
   ```
 
-### 2. Download (or clone) and install
+### 2. Install
 
-**Option A: Download the verified release tarball (no `git` required)**
+**Option A: One-line verified install (recommended)**
+
+Downloads the pinned `v1.3.1` release tarball + `SHA256SUMS.txt` from GitHub Releases, verifies `shasum -a 256` before unpacking, and runs `scripts/install.sh` (inspect first anytime with `curl -fsSL https://offlinemactools.com/mailcage/install.sh | less`):
 
 ```bash
-curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.3.0/mailcage-1.3.0.tar.gz
-curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.3.0/SHA256SUMS.txt
-shasum -a 256 -c SHA256SUMS.txt
-tar -xzf mailcage-1.3.0.tar.gz && cd mailcage-1.3.0
+# Quick Install (no sudo, installs to ~/Applications and ~/.local/bin):
+curl -fsSL https://offlinemactools.com/mailcage/install.sh | bash
+
+# Or Locked Install (root:wheel, installs to /Applications and /usr/local/bin):
+curl -fsSL https://offlinemactools.com/mailcage/install.sh | sudo bash -s -- --lock
 ```
 
-**Option B: Clone from GitHub**
+**Option B: Inspect-first manual download (no `git` required)**
+
+```bash
+curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.3.1/mailcage-1.3.1.tar.gz
+curl -fsSLO https://github.com/offlinemactools/mailcage/releases/download/v1.3.1/SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
+tar -xzf mailcage-1.3.1.tar.gz && cd mailcage-1.3.1
+./scripts/install.sh              # or: sudo ./scripts/install.sh --lock
+```
+
+**Option C: Clone from GitHub**
 
 ```bash
 git clone https://github.com/offlinemactools/mailcage.git
 cd mailcage
-```
-
-Then run either install mode:
-
-```bash
-# Quick Install (no sudo, installs to ~/Applications and ~/.local/bin):
-./scripts/install.sh
-
-# Or Locked Install (root:wheel, installs to /Applications and /usr/local/bin):
-sudo ./scripts/install.sh --lock
+./scripts/install.sh              # or: sudo ./scripts/install.sh --lock
 ```
 
 For Quick Install, make sure `~/.local/bin` is on your `PATH`.
@@ -91,7 +95,7 @@ Forwarded domains (for example, Cloudflare Email Routing into Gmail) work even w
 Before adding any `allow_to` rules:
 
 ```text
-MailCage Doctor (v1.3.0) - mode: USER - status: WARN
+MailCage Doctor (v1.3.1) - mode: USER - status: WARN
   [PASS] socket: Socket present at /Users/you/.local/state/mailcage/bridge.sock (mode 0o600).
   [PASS] helper_bridge: MailCageHelper bridge reachable (pid=12345, mode=user).
   [PASS] policy_integrity: Policy valid at /Users/you/.config/mailcage/policy.json (user-owned (Quick Install)).
@@ -103,7 +107,7 @@ MailCage Doctor (v1.3.0) - mode: USER - status: WARN
 Once configured (example shown in Locked Install):
 
 ```text
-MailCage Doctor (v1.3.0) - mode: LOCKED - status: OK
+MailCage Doctor (v1.3.1) - mode: LOCKED - status: OK
   [PASS] socket: Socket present at /Users/you/.local/state/mailcage/bridge.sock (mode 0o600).
   [PASS] helper_bridge: MailCageHelper bridge reachable (pid=12345, mode=locked).
   [PASS] policy_integrity: Policy valid at /Library/Application Support/MailCage/policy.json (root-owned, mode non-writable).

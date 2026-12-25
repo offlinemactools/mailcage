@@ -151,6 +151,29 @@ class TestZeroNetworkAndReadOnlyAudit(unittest.TestCase):
                 continue
             content = fpath.read_text(encoding="utf-8")
             rel = str(fpath.relative_to(REPO_ROOT))
+            if rel == "scripts/web-install.sh":
+                # Bootstrap downloader is allowed to curl ONLY the pinned GitHub Releases URL
+                # and must verify SHA-256 before unpacking.
+                self.assertIsNone(
+                    re.search(r"\b(wget|ncat|netcat|telnet|ssh|scp|rsync)\b", content),
+                    f"Unexpected network command reference in {rel}",
+                )
+                code_lines = [
+                    ln for ln in content.splitlines() if not ln.lstrip().startswith("#")
+                ]
+                urls = re.findall(r"https?://[^\s\"'}\)]+", "\n".join(code_lines))
+                self.assertTrue(urls, "web-install.sh should reference GitHub Releases URL")
+                for url in urls:
+                    self.assertTrue(
+                        url.startswith("https://github.com/offlinemactools/mailcage/releases/download/"),
+                        f"Unexpected URL in {rel}: {url}",
+                    )
+                self.assertLess(
+                    content.index("shasum -a 256 -c"),
+                    content.index("tar -xzf"),
+                    "web-install.sh must verify SHA-256 before unpacking",
+                )
+                continue
             self.assertIsNone(
                 network_cmd_re.search(content),
                 f"Unexpected network command reference in {rel}",
